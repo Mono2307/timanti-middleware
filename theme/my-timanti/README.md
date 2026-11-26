@@ -47,3 +47,14 @@ The replaced `renderBenefits()` tier block, for reference:
 
 Publishing the copy replaces the live theme. If `auracarat/main` is synced from GitHub, apply these same files
 and edits in that repo instead, or the next sync undoes them.
+
+## 26 Nov additions
+
+4. `sections/header.liquid`, right after the account icon's `{%- endif -%}` (about line 287): a **My Timanti diamond
+   icon**, always shown, linking to `/pages/my-timanti`. KwikPass's embed replaces the account icon with its own
+   login figure, so the account-icon change in edit 2 never shows; this icon is the way in. When logged in it
+   fetches `/apps/loyalty/referral` (cached 10 minutes in sessionStorage `tm_mt_dot`) and shows an orange dot
+   when `available > 0`.
+5. Return after login: the page's Log in button sets localStorage `tm_return_mt`; `snippets/referral-session.liquid`
+   sends the first logged-in page within 20 minutes back to `/pages/my-timanti` (KwikPass lands people on its own
+   account page and GoKwik will not change that). Tested by the founder 26 Nov: works.
