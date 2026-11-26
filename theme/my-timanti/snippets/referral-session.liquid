@@ -20,6 +20,18 @@
     var LOGGED_IN = {% if customer %}true{% else %}false{% endif %};
     var CODE_RE = /^[A-Z0-9]{4,12}$/;
 
+    /* Back to My Timanti after a KwikPass login started there. KwikPass lands the visitor on its own
+       account page, so the first logged-in theme page within 20 minutes sends them back. */
+    (function () {
+      var t = null;
+      try { t = Number(window.localStorage.getItem('tm_return_mt')); } catch (e) {}
+      if (!LOGGED_IN || !t) return;
+      try { window.localStorage.removeItem('tm_return_mt'); } catch (e) {}
+      if (Date.now() - t > 20 * 60 * 1000) return;
+      if (window.location.pathname.indexOf('/pages/my-timanti') === 0) return;
+      window.location.replace('/pages/my-timanti');
+    })();
+
     function norm(v) { var c = String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); return CODE_RE.test(c) ? c : ''; }
     function lsGet(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
     function lsSet(k, v) { try { if (v == null) window.localStorage.removeItem(k); else window.localStorage.setItem(k, v); } catch (e) {} }

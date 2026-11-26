@@ -63,7 +63,12 @@
           <li>your referral link and rewards</li>
           <li>after-sales requests (coming soon)</li>
         </ul>
-        <a class="mt__btn" href="{{ routes.account_login_url }}" rel="nofollow">Log in</a>
+        <a class="mt__btn" href="{{ routes.account_login_url }}" rel="nofollow" data-mt-login>Log in</a>
+        <script>
+          document.addEventListener('click', function (e) {
+            if (e.target.closest && e.target.closest('[data-mt-login]')) { try { localStorage.setItem('tm_return_mt', String(Date.now())); } catch (x) {} }
+          }, true);
+        </script>
       </div>
     {%- else -%}
       <div class="mt__title">
