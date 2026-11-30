@@ -1865,7 +1865,8 @@ async function handleRecalculatePriceTag(draft, { force = false } = {}) {
           || 0;
     });
     // Loyalty's making cut is capped per TRANSACTION, so it is settled across all lines first.
-    const lineDiscCapped = loyaltyEngine.capLoyaltyMaking(lineDiscArr, makingBaseArr);
+    // The referral reward stands alone and is capped per bill (engine.capReferral).
+    const lineDiscCapped = loyaltyEngine.capReferral(loyaltyEngine.capLoyaltyMaking(lineDiscArr, makingBaseArr), diaArr);
     const discFinalByIdx = productItems.map((item, idx) => {
       const pl = resolveLineDiscount(lineDiscCapped[idx], {
         diamond: diaArr[idx] || 0, making: makingBaseArr[idx] || 0, grossIncl: r2(preTaxArr[idx] * 1.03),
@@ -2095,7 +2096,10 @@ async function handleRecalculatePriceTag(draft, { force = false } = {}) {
   // Loyalty's making cut is capped per TRANSACTION, so it is settled across all lines first.
   const makingByIdx = [];
   for (const r of itemResults) if (r) makingByIdx[r.idx] = r.newMakingValue || 0;
-  const lineDiscCapped = loyaltyEngine.capLoyaltyMaking(lineDiscArr, makingByIdx);
+  // The referral reward stands alone and is capped per bill (engine.capReferral).
+  const diamondByIdx = [];
+  for (const r of itemResults) if (r) diamondByIdx[r.idx] = r.newDiamondValue || 0;
+  const lineDiscCapped = loyaltyEngine.capReferral(loyaltyEngine.capLoyaltyMaking(lineDiscArr, makingByIdx), diamondByIdx);
   const discByIdx = new Map(itemResults.map((r, i) => {
     if (!r) return [undefined, { total: 0, dia: 0, mk: 0, tot: 0 }];
     const pl = resolveLineDiscount(lineDiscCapped[r.idx], {

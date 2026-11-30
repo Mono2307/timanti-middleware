@@ -198,7 +198,10 @@ async function evaluateDraft(draft, mfMap) {
   const loyalty = E.computeLoyalty({ points, birthday: customer.birthday, anniversary: customer.anniversary, lines, cfg, occasionUsed });
   // Loyalty, or the customer's banked referral reward when that saves more (never both; referral.js).
   // The standing fields (tier, spend, next tier) are always loyalty's; the benefit fields are the winner's.
-  const r = await referral.bestFor(String(customerId), loyalty, lines, cfg);
+  // The referral reward stands alone: it has to beat loyalty plus the campaign / manual cuts it would
+  // remove. Those come from the reprice's breakup; while a referral is applied they are hidden, so the
+  // figure taken when it was applied is used.
+  const r = await referral.bestFor(String(customerId), loyalty, lines, cfg, othersOnDraft(mf));
   const isRef = r.kind === 'referral';
   const base = {
     ...standing,
@@ -207,6 +210,7 @@ async function evaluateDraft(draft, mfMap) {
     reward: isRef ? r.reward : null,
     loyaltyTotal: isRef ? r.loyaltyTotal : loyalty.total,
     referralTotal: isRef ? r.total : (r.referralTotal || 0),
+    othersTotal: r.othersTotal || 0, referralCap: (cfg.referral && cfg.referral.max_amount) || 0,
     rate: r.rate, basePct: r.basePct, occasion: r.occasion, total: r.total,
     makingPct: r.makingPct, makingCap: r.makingCap, diamondTotal: r.diamondTotal, makingTotal: r.makingTotal,
     lines: lines.map((l, i) => ({
@@ -242,13 +246,27 @@ async function occasionUsedThisMonth(customerId, draftId) {
   }
 }
 
+/**
+ * Rupees the campaign discount and manual / other per-line cuts take off the draft, from the reprice's
+ * custom.discount_breakup. While a referral reward is applied those cuts are left out of the price, so
+ * the figure recorded when it was applied (loyalty_applied.oth) stands in.
+ */
+function othersOnDraft(mf) {
+  const applied = E.readApplied((mf || {})[APPLIED_KEY]);
+  if (applied && applied.kind === 'referral') return Number(applied.oth) || 0;
+  let b = null;
+  try { b = mf && mf.discount_breakup ? JSON.parse(mf.discount_breakup) : null; } catch { b = null; }
+  if (!b) return 0;
+  return Math.max(0, (Number(b.campaign && b.campaign.amount) || 0) + (Number(b.manual) || 0) + (Number(b.other) || 0));
+}
+
 /** custom.loyalty_applied — compact, it is stored as a text metafield. */
 function appliedRecord(draft, ev) {
   const t = ev.benefitTier || ev.tier;
   return JSON.stringify({
     tier: t.key, name: t.name, rate: ev.rate,
     // kind 'referral' + rid: the referral reward this bill uses (marked used at conversion).
-    ...(ev.benefit === 'referral' && ev.reward ? { kind: 'referral', rid: ev.reward.id } : {}),
+    ...(ev.benefit === 'referral' && ev.reward ? { kind: 'referral', rid: ev.reward.id, cap: ev.referralCap || 0, oth: ev.othersTotal || 0 } : {}),
     mk: ev.makingPct || 0, mkcap: ev.makingCap || 0,
     occ: ev.occasion.occasions.join('+') || '',
     cid: String(ev.customer.id),

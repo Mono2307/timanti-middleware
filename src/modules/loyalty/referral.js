@@ -419,13 +419,13 @@ async function notifyEarned(referrerId, cfg) {
  * better of the two in the same shape; a referral winner carries `reward`. Any failure reading the
  * rewards falls back to loyalty: the counter is never blocked by the referral programme.
  */
-async function bestFor(customerId, loyaltyResult, lines, cfg) {
+async function bestFor(customerId, loyaltyResult, lines, cfg, others = 0) {
   if (!cfg || !cfg.referral || !cfg.referral.enabled || !customerId) return loyaltyResult;
   let rewards = [];
   try { rewards = await openRewards(supabase, customerId); }
   catch (e) { log.warn('referral', `rewards read for ${customerId} failed, loyalty only: ${e.message}`); return loyaltyResult; }
   if (!rewards.length) return loyaltyResult;
-  return E.pickBenefit(loyaltyResult, E.computeReferral({ lines, cfg }), rewards[0]);
+  return E.pickBenefit(loyaltyResult, E.computeReferral({ lines, cfg }), rewards[0], others);
 }
 
 // ── Storefront (app proxy) ─────────────────────────────────────────────────────────────────────

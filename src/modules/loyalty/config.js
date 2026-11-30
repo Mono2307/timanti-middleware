@@ -58,7 +58,8 @@ const DEFAULT_CONFIG = Object.freeze({
   // excluded; their tier benefit always wins the best-of, so their rewards are logged and stay banked).
   // enabled:false switches the whole programme off without a deploy.
   // session_days: a referral link counts for this many days after it is opened (founder, 2026-11-25).
-  referral: { enabled: true, pct: 10, reward_months: 12, session_days: 14, link_base: 'https://timanti.in/' },
+  // 28 Nov 2026: a reward is valid 6 months (was 12), and takes at most Rs5,000 (pre-tax) off one bill.
+  referral: { enabled: true, pct: 10, reward_months: 6, max_amount: 5000, session_days: 14, link_base: 'https://timanti.in/' },
 });
 
 /** The diamond % per tier before the 2026-10-24 grid — see the upgrade in normalizeConfig. */
@@ -158,6 +159,7 @@ function normalizeConfig(raw) {
         pct,
         reward_months: Math.max(1, parseInt(r.reward_months, 10) || DEFAULT_CONFIG.referral.reward_months),
         session_days: Math.max(1, parseInt(r.session_days, 10) || DEFAULT_CONFIG.referral.session_days),
+        max_amount: r.max_amount == null ? DEFAULT_CONFIG.referral.max_amount : Math.max(0, Number(r.max_amount) || 0),
         link_base: String(r.link_base || DEFAULT_CONFIG.referral.link_base),
       };
     })(),

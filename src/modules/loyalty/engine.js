@@ -256,12 +256,17 @@ function computeReferral({ lines = [], cfg, pct } = {}) {
     const discount = e.eligible ? Math.min(diamond, r2(diamond * rate / 100)) : 0;
     return { idx, eligible: e.eligible, reason: e.reason, diamond: r2(diamond), discount, making: r2(making), makingDiscount: 0 };
   });
+  // At most cfg.referral.max_amount (Rs5,000 pre-tax) for the whole bill, however many pieces (founder,
+  // 28 Nov 2026). Every line scaled by the same factor, rounded down, so the lines never pass the cap.
+  const cap = Number(cfg && cfg.referral && cfg.referral.max_amount) || 0;
+  const raw = perLine.reduce((s, l) => s + l.discount, 0);
+  if (cap > 0 && raw > cap) for (const l of perLine) l.discount = floor2(l.discount * cap / raw);
   const diamondTotal = r2(perLine.reduce((s, l) => s + l.discount, 0));
   const ok = rate > 0 && perLine.some(l => l.eligible) && diamondTotal > 0;
   return {
     ok, reason: ok ? '' : (rate > 0 ? 'no eligible pieces' : 'referral reward is switched off'), kind: 'referral',
     tier: { ...REFERRAL_TIER, pct: rate, making_pct: 0, making_cap: 0 },
-    rate, basePct: rate, occasion: { pct: 0, occasions: [] }, makingPct: 0, makingCap: 0,
+    rate, basePct: rate, occasion: { pct: 0, occasions: [] }, makingPct: 0, makingCap: 0, cap,
     perLine, diamondTotal, makingTotal: 0, total: diamondTotal,
   };
 }
@@ -272,13 +277,18 @@ function computeReferral({ lines = [], cfg, pct } = {}) {
  * a bill where it does win. loyalty may be a refusal (below tier / no eligible pieces); referral may
  * be a refusal too. reward is the referral_rewards row that would be used (null = none open). The
  * referral winner carries `reward` and `loyaltyTotal`; a loyalty winner carries `referralTotal`.
+ *
+ * others: the rupees the campaign discount and manual / other per-line cuts take off this bill. The
+ * referral reward stands alone (founder, 28 Nov 2026): when it applies, those come off, so it has to
+ * beat loyalty AND them together.
  */
-function pickBenefit(loyalty, referral, reward) {
+function pickBenefit(loyalty, referral, reward, others = 0) {
   const loyTotal = loyalty && loyalty.ok ? Number(loyalty.total) || 0 : 0;
-  if (!referral || !referral.ok || !reward || !(Number(referral.total) > loyTotal)) {
-    return loyalty ? { ...loyalty, kind: 'loyalty', referralTotal: reward && referral && referral.ok ? referral.total : 0 } : loyalty;
+  const rest = Math.max(0, Number(others) || 0);
+  if (!referral || !referral.ok || !reward || !(Number(referral.total) > loyTotal + rest)) {
+    return loyalty ? { ...loyalty, kind: 'loyalty', referralTotal: reward && referral && referral.ok ? referral.total : 0, othersTotal: rest } : loyalty;
   }
-  return { ...referral, reward: { id: reward.id, expires_at: reward.expires_at || null }, loyaltyTotal: loyTotal };
+  return { ...referral, reward: { id: reward.id, expires_at: reward.expires_at || null }, loyaltyTotal: loyTotal, othersTotal: rest };
 }
 
 /** Paise rounded DOWN, so lines scaled to a cap never add up to a paisa over it. */
@@ -418,7 +428,8 @@ function withLoyaltyEntries(lineDiscArr, productItems, applied) {
   (productItems || []).forEach((item, i) => {
     if (!item || !item.variant_id || !eligible.has(String(item.variant_id))) return;
     out[i] = out[i].filter(e => !(e && (e.src === 'loyalty' || e.src === 'referral')));
-    out[i].push({ t: 'dia', m: 'pct', v: Number(applied.rate), src });
+    // The referral entry carries the bill's rupee cap; capReferral enforces it across lines.
+    out[i].push({ t: 'dia', m: 'pct', v: Number(applied.rate), src, ...(src === 'referral' && Number(applied.cap) > 0 ? { cap: Number(applied.cap) } : {}) });
     // The making cut carries the tier's per-transaction cap; capLoyaltyMaking enforces it across lines.
     if (Number(applied.mk) > 0) out[i].push({ t: 'mk', m: 'pct', v: Number(applied.mk), src: 'loyalty', cap: Number(applied.mkcap) || 0 });
   });
@@ -450,7 +461,38 @@ function capLoyaltyMaking(lineDiscArr, makingBases) {
   return out;
 }
 
+/**
+ * The referral reward stands alone (founder, 28 Nov 2026): on a bill carrying a referral entry, every
+ * other per-line entry (campaign, manual, other) is left out of the price, and the referral's diamond
+ * cut is held within its rupee cap for the whole bill. The other entries stay in custom.line_discounts,
+ * so taking the referral off brings them straight back. diamondBases: each line's diamond value,
+ * indexed like lineDiscArr. Returns a NEW array (or the same one when there is no referral entry).
+ */
+function capReferral(lineDiscArr, diamondBases) {
+  const arr = Array.isArray(lineDiscArr) ? lineDiscArr : [];
+  const has = arr.some(x => Array.isArray(x) && x.some(e => e && e.src === 'referral'));
+  if (!has) return lineDiscArr;
+  const out = arr.map(x => (Array.isArray(x) ? x.filter(e => e && e.src === 'referral').map(e => ({ ...e })) : x));
+  let raw = 0;
+  let cap = 0;
+  const hits = [];
+  out.forEach((entries, i) => (Array.isArray(entries) ? entries : []).forEach((e, j) => {
+    if (String(e.t) !== 'dia' || String(e.m) !== 'pct') return;
+    const dia = Math.max(0, Number((diamondBases || [])[i]) || 0);
+    const rs = Math.min(dia, dia * Math.abs(Number(e.v) || 0) / 100);
+    raw += rs;
+    cap = Math.max(cap, Number(e.cap) || 0);
+    hits.push([i, j, rs]);
+  }));
+  if (cap > 0 && raw > cap) {
+    const scale = cap / raw;
+    for (const [i, j, rs] of hits) out[i][j] = { ...out[i][j], m: 'flat', v: floor2(rs * scale) };
+  }
+  return out;
+}
+
 module.exports = {
+  capReferral,
   GST_FACTOR,
   tierFor, sortedTiers, qualifyingMin,
   monthOf, istMonth, istDate, istMonthStartIso, occasionBonus,

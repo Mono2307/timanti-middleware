@@ -373,7 +373,7 @@ t('referral: a customer below the first tier with a reward gets 10% off the diam
   // The pricing hook: one referral diamond entry on the ring, no making entry, nothing on the coin.
   const mf = { loyalty_applied: shop.draftMf[DRAFT_ID].loyalty_applied };
   draftMod.applyLoyaltyToPricingInputs(mf, makeDraft('loyalty-applied', { customer: { id: 778 } }));
-  assert.deepStrictEqual(JSON.parse(mf.line_discounts), [[{ t: 'dia', m: 'pct', v: 10, src: 'referral' }], []]);
+  assert.deepStrictEqual(JSON.parse(mf.line_discounts), [[{ t: 'dia', m: 'pct', v: 10, src: 'referral', cap: 5000 }], []]);
 });
 
 t('referral: conversion records the redemption against the reward and marks it used', async () => {
@@ -391,7 +391,7 @@ t('referral: the preview says which benefit applies and what the other would hav
   const ev = await draftMod.evaluateDraft(makeDraft('', { customer: { id: 778 } }), {});
   assert.strictEqual(ev.ok, true);
   assert.strictEqual(ev.benefit, 'referral');
-  assert.strictEqual(ev.total, 6000);
+  assert.strictEqual(ev.total, 5000, '10% of Rs60,000 diamond is Rs6,000, capped at Rs5,000 (28 Nov 2026)');
   assert.strictEqual(ev.tier, null, 'standing stays loyalty\'s: no tier yet');
   // Member 501 has no reward: plain loyalty, unchanged.
   const member = await draftMod.evaluateDraft(makeDraft(''), {});

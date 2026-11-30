@@ -156,7 +156,7 @@ test('status moves: awaiting → earned → void; used and rejected are final', 
 test('config: referral defaults fill in for a config saved before it existed', () => {
   const { referral, ...old } = DEFAULT_CONFIG;
   const c = normalizeConfig({ ...old, emails: {} });
-  assert.deepStrictEqual(c.referral, { enabled: true, pct: 10, reward_months: 12, session_days: 14, link_base: 'https://timanti.in/' });
+  assert.deepStrictEqual(c.referral, { enabled: true, pct: 10, reward_months: 6, max_amount: 5000, session_days: 14, link_base: 'https://timanti.in/' });
   assert.strictEqual(c.emails.referral_reward, false);
   assert.strictEqual(normalizeConfig({ ...old, referral: { enabled: false } }).referral.enabled, false);
 });
@@ -193,14 +193,43 @@ test('best of: Gold on a making-heavy piece keeps loyalty', () => {
 });
 
 test('best of: Gold on a diamond-heavy piece takes the referral reward', () => {
-  const lines = [line(200000, 15000)];
-  const loy = loyaltyAt(600000, lines);                 // 14000 + 3000 = 17000
-  assert.strictEqual(loy.total, 17000);
+  const lines = [line(40000, 2000)];
+  const loy = loyaltyAt(600000, lines);                 // 2800 + 400 = 3200
+  assert.strictEqual(loy.total, 3200);
   const best = E.pickBenefit(loy, E.computeReferral({ lines, cfg }), reward);
   assert.strictEqual(best.kind, 'referral');
-  assert.strictEqual(best.total, 20000);
-  assert.strictEqual(best.loyaltyTotal, 17000);
+  assert.strictEqual(best.total, 4000);
+  assert.strictEqual(best.loyaltyTotal, 3200);
   assert.deepStrictEqual(best.reward, { id: 42, expires_at: reward.expires_at });
+});
+
+test('28 Nov: the reward is capped at Rs5,000 for the whole bill, shared across pieces', () => {
+  const one = E.computeReferral({ lines: [line(200000, 15000)], cfg });
+  assert.strictEqual(one.total, 5000);
+  const two = E.computeReferral({ lines: [line(30000, 0), line(45000, 0)], cfg });   // 3000 + 4500 = 7500 → 5000
+  assert.strictEqual(two.total, 5000);
+  assert.deepStrictEqual(two.perLine.map(l => l.discount), [2000, 3000]);
+  assert.strictEqual(E.computeReferral({ lines: [line(30000, 0)], cfg }).total, 3000);
+});
+
+test('28 Nov: the reward stands alone, so it must beat loyalty AND the campaign / manual cuts together', () => {
+  const lines = [line(40000, 2000)];
+  const loy = loyaltyAt(600000, lines);                 // 3200
+  const ref = E.computeReferral({ lines, cfg });        // 4000
+  assert.strictEqual(E.pickBenefit(loy, ref, reward, 0).kind, 'referral');
+  assert.strictEqual(E.pickBenefit(loy, ref, reward, 2000).kind, 'loyalty');   // 3200 + 2000 campaign > 4000
+});
+
+test('28 Nov: on a referral bill every other per-line cut is left out of the price, and the cap holds', () => {
+  const arr = [
+    [{ t: 'dia', m: 'pct', v: 8, src: 'auto-dia' }, { t: 'dia', m: 'pct', v: 10, src: 'referral', cap: 5000 }],
+    [{ t: 'mk', m: 'pct', v: 5 }, { t: 'dia', m: 'pct', v: 10, src: 'referral', cap: 5000 }],
+  ];
+  const out = E.capReferral(arr, [30000, 45000]);
+  assert.deepStrictEqual(out, [[{ t: 'dia', m: 'flat', v: 2000, src: 'referral', cap: 5000 }], [{ t: 'dia', m: 'flat', v: 3000, src: 'referral', cap: 5000 }]]);
+  assert.deepStrictEqual(arr[0].length, 2, 'the stored entries are untouched');
+  const noRef = [[{ t: 'dia', m: 'pct', v: 8, src: 'auto-dia' }]];
+  assert.strictEqual(E.capReferral(noRef, [30000]), noRef);
 });
 
 test('best of: below the first tier the reward is the benefit; no reward means plain loyalty', () => {
@@ -251,13 +280,13 @@ const online = (over = {}) => ({
   note_attributes: [{ name: '_referral', value: priyaCode }], ...over,
 });
 
-test('friend\'s first online order, paid: the referrer earns a 12-month reward', async () => {
+test('friend\'s first online order, paid: the referrer earns a 6-month reward', async () => {
   const row = await R.onOrder(online(), { points: 50000, cfg });
   assert.strictEqual(row.status, 'earned');
   assert.strictEqual(row.referrer_customer_id, '100');
   assert.strictEqual(row.via, 'link');
   const months = (new Date(row.expires_at) - new Date(row.earned_at)) / (30.4 * 864e5);
-  assert.ok(months > 11.5 && months < 12.5, String(months));
+  assert.ok(months > 5.5 && months < 6.5, String(months));
   // The several deliveries Shopify sends change nothing.
   await R.onOrder(online(), { points: 50000, cfg });
   assert.strictEqual(T('referral_rewards').filter(r => r.source_order_id === '5001').length, 1);
@@ -349,8 +378,8 @@ test('claim: a logged-in new visitor\'s code attributes an order that carries no
 });
 
 test('bestFor: an open reward wins over a weaker benefit; Platinum never sees it', async () => {
-  const lines = [line(200000, 15000)];
-  const r = await R.bestFor('100', loyaltyAt(250000, lines), lines, cfg);   // Silver: 10000 + 2000 = 12000 < 20000
+  const lines = [line(40000, 2000)];
+  const r = await R.bestFor('100', loyaltyAt(250000, lines), lines, cfg);   // Silver: 2000 + 300 = 2300 < 4000
   assert.strictEqual(r.kind, 'referral');
   assert.ok(r.reward && r.reward.id);
   T('referral_rewards').push({ id: 999, source_order_id: 'x999', referrer_customer_id: '300', status: 'earned', earned_at: '2026-11-01', expires_at: '2999-01-01' });
