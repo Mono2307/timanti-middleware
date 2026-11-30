@@ -358,7 +358,7 @@ async function onOrder(order, { points = 0, cfg } = {}) {
       ...(next === 'void' ? { reason: isDead(order) ? 'friend\'s order cancelled or refunded' : 'friend\'s order no longer counts' } : {}),
     });
     log.info('referral', `order ${order.name}: reward ${existing.id} ${existing.status} → ${next}`);
-    if (next === 'earned') notifyEarned(existing.referrer_customer_id, cfg).catch(e => log.warn('referral', `reward email: ${e.message}`));
+    if (next === 'earned') notifyEarned(existing.referrer_customer_id, cfg, expiryFrom(now, cfg.referral.reward_months)).catch(e => log.warn('referral', `reward email: ${e.message}`));
     return { ...existing, status: next };
   }
 
@@ -393,12 +393,12 @@ async function onOrder(order, { points = 0, cfg } = {}) {
     throw new Error(`referral reward insert ${order.name}: ${error.message}`);
   }
   log.info('referral', `order ${order.name}: ${attr.via} referral ${attr.code} → ${row.status}${row.reason ? ` (${row.reason})` : ''}`);
-  if (earned) notifyEarned(row.referrer_customer_id, cfg).catch(e => log.warn('referral', `reward email: ${e.message}`));
+  if (earned) notifyEarned(row.referrer_customer_id, cfg, row.expires_at).catch(e => log.warn('referral', `reward email: ${e.message}`));
   return (data && data[0]) || row;
 }
 
 /** "Your friend shopped" — off until the founder signs off the copy (emails.referral_reward). */
-async function notifyEarned(referrerId, cfg) {
+async function notifyEarned(referrerId, cfg, expiresAt = null) {
   if (!cfg.emails || !cfg.emails.referral_reward || !referrerId) return;
   const c = await customerFacts(referrerId);
   if (!c || !c.email) return;
@@ -406,8 +406,9 @@ async function notifyEarned(referrerId, cfg) {
   const { buildReferralRewardHtml } = require('../../integrations/email/templates');
   await sendEmail({
     to: c.email,
-    subject: `Your friend shopped at Timanti: ${cfg.referral.pct}% off diamonds is yours`,
-    html: buildReferralRewardHtml({ firstName: c.firstName, pct: cfg.referral.pct, months: cfg.referral.reward_months }),
+    subject: 'Your friend shopped at Timanti: a reward is waiting for you',
+    html: buildReferralRewardHtml({ firstName: c.firstName, pct: cfg.referral.pct, months: cfg.referral.reward_months,
+      cap: cfg.referral.max_amount, expiresAt }),
   });
   log.info('referral', `reward email sent to customer ${referrerId}`);
 }

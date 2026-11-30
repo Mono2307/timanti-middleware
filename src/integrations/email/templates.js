@@ -770,14 +770,17 @@ function buildLoyaltyTierUpHtml({ firstName, tierName, pct, makingPct, makingCap
     + foot();
 }
 
-function buildReferralRewardHtml({ firstName, pct, months }) {
+// Founder-approved copy, 30 Nov 2026. Sent from hello@timanti.in (integrations/email, the one sender).
+function buildReferralRewardHtml({ firstName, pct, months, cap = 0, expiresAt = null }) {
+  const until = expiresAt ? planDate(expiresAt) : `${esc(months)} months from today`;
+  const upTo = Number(cap) > 0 ? `, up to ₹${Number(cap).toLocaleString('en-IN')}` : '';
   return head()
     + contentBlock({
         heading: `Thank you${firstName ? ', ' + esc(firstName) : ''}`,
-        body: `A friend you referred has just made their first Timanti purchase. Your next piece comes with <strong>${esc(pct)}% off the diamond value</strong>.`,
-        buttonsHtml: button('Browse New Arrivals', CATALOGUE_URL),
-        storeLinkHtml: storeLink('or visit our HSR Layout store', STORE_MAP_URL),
-        timelineHtml: timeline(`Valid for ${esc(months)} months on one purchase, online or in store. Your Timanti loyalty benefit and this reward do not combine: we apply whichever saves you more.`),
+        body: `Someone you referred has just made their first Timanti purchase. You have earned <strong>${esc(pct)}% off the diamond value</strong> of your next piece${upTo}.`,
+        buttonsHtml: button('Visit our HSR Layout store', STORE_MAP_URL),
+        storeLinkHtml: storeLink('or browse new arrivals', CATALOGUE_URL),
+        timelineHtml: timeline(`Use it at our store by <strong>${esc(until)}</strong>, on one bill. It doesn't combine with other offers: we apply whichever saves you more. Each reward goes on a separate bill.`),
       })
     + standardFooter()
     + foot();

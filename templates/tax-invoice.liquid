@@ -417,6 +417,21 @@ properties (prop_*). jc_meta stays nil so its fallback branches below are simply
           <td colspan="12" class="text-right" style="border-top: 1px solid #ccc;">{% assign _vl = voucher_code | upcase | slice: 0, 3 %}{% if _vl == "SSV" %}Less: Savings Scheme Voucher{% else %}Less: Voucher Adjustment{% endif %}{% if voucher_code != "" %} ({{ voucher_code }}{% if voucher_src != "" %}{% if _vl == "SSV" %} · {{ voucher_src }}{% else %} · issued against {{ voucher_src }}{% endif %}{% endif %}){% endif %}</td>
           <td class="text-right" style="border-top: 1px solid #ccc;">− ₹{{ voucher_value_paise | money_without_currency | remove: ',' }}</td>
         </tr>
+        {% comment %}Savings Scheme Voucher only: the amount above split into the customer's own savings and Timanti's bonus (ssv_principal / ssv_bonus, written by the middleware). Shown for information, not deducted again.{% endcomment %}
+        {% if _vl == "SSV" %}
+          {% assign ssv_principal = order.metafields.custom.ssv_principal.value | default: order.metafields.custom.ssv_principal | plus: 0 %}
+          {% assign ssv_bonus = order.metafields.custom.ssv_bonus.value | default: order.metafields.custom.ssv_bonus | plus: 0 %}
+          {% if ssv_principal > 0 or ssv_bonus > 0 %}
+            <tr class="totals-row">
+              <td colspan="12" class="text-right" style="font-size:11px; color:#555;">of which: your savings (principal)</td>
+              <td class="text-right" style="font-size:11px; color:#555;">₹{{ ssv_principal | times: 100 | round | money_without_currency | remove: ',' }}</td>
+            </tr>
+            <tr class="totals-row">
+              <td colspan="12" class="text-right" style="font-size:11px; color:#555;">of which: bonus from Timanti</td>
+              <td class="text-right" style="font-size:11px; color:#555;">₹{{ ssv_bonus | times: 100 | round | money_without_currency | remove: ',' }}</td>
+            </tr>
+          {% endif %}
+        {% endif %}
         {% assign final_payable = final_payable | minus: voucher_value_paise %}
       {% endif %}
 
