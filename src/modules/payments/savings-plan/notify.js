@@ -197,7 +197,11 @@ async function sendVoucherIssued(plan, d, voucher) {
     subject: `Your Savings Scheme Voucher: ${rupees(voucher.value)}`, heading: 'Your Savings Scheme Voucher',
     body: who(plan, `your Savings Scheme Voucher <strong>${voucher.code}</strong> is worth <strong>${rupees(voucher.value)}</strong>`
       + (voucher.bonus > 0 ? ` (${rupees(voucher.paid)} saved plus a bonus of ${rupees(voucher.bonus)})` : '')
-      + `. Use it online or at the store until <strong>${T.planDate(voucher.validUntil)}</strong>, on ${WHERE}.`),
+      + `. Use it online or at the store until <strong>${T.planDate(voucher.validUntil)}</strong>, on ${WHERE}.`
+      + (voucher.bonus > 0 && voucher.bonusUntil
+        ? ` Spend it by <strong>${T.planDate(voucher.bonusUntil)}</strong> to get the full bonus, over as many purchases as you like.`
+          + ` After that date, the bonus on the amount not yet spent ends, and what you saved (${rupees(voucher.paid)}, less what you have spent) is kept for you for one purchase.`
+        : '')),
     early: false,
   });
 }

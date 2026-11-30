@@ -3143,6 +3143,7 @@ async function handleApplyVoucherTag(draft) {
     // A Savings Scheme Voucher may be used in part (savings-plan/redeem.js): apply only what this bill
     // needs after the other credits; the rest stays on the voucher when this draft converts.
     const ssvTags = [];
+    let ssvMeta = {};
     if (savingsRedeem.isSavingsCode(vchNumber)) {
       const otherCredits = mfVal('exchange_note_value') + mfVal('old_gold_value') + mfVal('advance');
       // Studded jewellery only (founder, 23 Nov 2026): the voucher covers at most the bill's studded pieces.
@@ -3150,8 +3151,20 @@ async function handleApplyVoucherTag(draft) {
       try { studded = await savingsRedeem.studdedBillOnDraft(draft); }
       catch (e) { console.error(`[apply-voucher] ${vchNumber} diamond values:`, e.message); await finishTags([`voucher-invalid: ${vchNumber} could not check the pieces, try again`]); return; }
       if (!(studded > 0)) { await finishTags([`voucher-invalid: ${vchNumber} is for studded jewellery only, and nothing on this bill has a diamond value`]); return; }
-      value = savingsRedeem.usableOn(inst, Math.min(studded, parseFloat(draft.total_price || 0) - otherCredits));
+      // The 90-day bonus window (founder, 28 Nov 2026): from day 91 the balance is the principal left
+      // and it is single use, so a bill smaller than it is refused rather than losing the rest.
+      let prior;
+      try { prior = await savingsRedeem.usedAmounts(supabase, vchNumber); }
+      catch (e) { console.error(`[apply-voucher] ${vchNumber} uses:`, e.message); await finishTags([`voucher-invalid: ${vchNumber} could not read its balance, try again`]); return; }
+      const ssvPos = savingsRedeem.position(inst, prior, new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10));
+      const billRoom = Math.min(studded, parseFloat(draft.total_price || 0) - otherCredits);
+      value = savingsRedeem.usableOn(inst, billRoom, ssvPos);
+      if (!(value > 0) && ssvPos.singleUse && ssvPos.balance > 0) {
+        await finishTags([`voucher-invalid: ${vchNumber} single use now, needs a studded bill of Rs${Math.round(ssvPos.balance)}`.slice(0, 40)]); return;
+      }
       if (!(value > 0)) { await finishTags([`voucher-invalid: ${vchNumber} has nothing left, or the bill is already covered`]); return; }
+      const ssvSplit = ssvPos.singleUse ? { principal: value, bonus: 0 } : savingsRedeem.splitOfNext(inst, prior, value);
+      ssvMeta = { ssv_principal: Number(ssvSplit.principal).toFixed(2), ssv_bonus: Number(ssvSplit.bonus).toFixed(2) };
       const plan = String(inst.source_order_name || '').match(/^SAVINGS\s+(\S+)/);
       ssvTags.push(`vch-original:savings plan ${plan ? plan[1] : ''}`.trim());
     }
@@ -3161,7 +3174,7 @@ async function handleApplyVoucherTag(draft) {
     // metafields alone — the admin app renders it, the guard above reads it, and unlike a tag it
     // survives draft→order conversion so invoices can print it.
     await updateDraftOrderMetafields(draftOrderId, {
-      voucher_code: vchNumber, voucher_value: value.toFixed(2), amount_to_be_collected: netToCollect });
+      voucher_code: vchNumber, voucher_value: value.toFixed(2), amount_to_be_collected: netToCollect, ...ssvMeta });
     await finishTags(['vch-applied', `vch-num:${vchNumber}`, ...ssvTags]);
 
     try { await creditInstruments.apply(supabase, { instrumentType: 'voucher', serialCode: vchNumber, targetDraftId: draftOrderId, value }); }

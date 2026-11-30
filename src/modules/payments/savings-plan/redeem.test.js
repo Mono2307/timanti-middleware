@@ -34,6 +34,8 @@ function world(inst) {
       voucherBalance: async (code, left) => w.plan.push(`balance:${left}`),
       voucherSpent: async () => w.plan.push('spent'),
     },
+    priorUses: async () => w.uses.map(u => u.amount),
+    today: w.today || '2026-12-01',
   };
   return { w, deps };
 }
@@ -140,6 +142,52 @@ const SSV = { serial_code: 'SSV27-KAHSR-0001', value: 22000, remaining: 22000, s
     const graphql = async () => ({ collections: { nodes: [{ legacyResourceId: '777', handle: X.STUDDED_HANDLE }] } });
     assert.strictEqual(await X.studdedCollectionId({ graphql }), '777');
     assert.strictEqual(await X.studdedCollectionId({ graphql: async () => ({ collections: { nodes: [] } }) }), null);
+  });
+
+  console.log('90-day bonus window (founder, 28 Nov 2026)');
+  // Rs1,00,000 paid + Rs10,000 bonus, issued 1 Dec 2026: bonus until 1 Mar 2027 (issue + 90).
+  const BIG = { serial_code: 'SSV27-KAHSR-0009', value: 110000, remaining: 110000, paid_part: 100000, bonus_part: 10000,
+    status: 'open', price_rule_id: 'rule-0', customer_id: '55', issued_at: '2026-12-01T10:00:00+05:30', expires_at: '2027-12-01T23:59:59+05:30' };
+  await t('bonus window: issue day + 90', () => {
+    assert.strictEqual(X.bonusUntil(BIG), '2027-03-01');
+  });
+  await t('Rs60,000 spent = Rs54,000 principal + Rs6,000 bonus; Rs50,000 left to spend in the window', () => {
+    assert.deepStrictEqual(X.splitUses(BIG, [60000]), [{ amount: 60000, principal: 54000, bonus: 6000 }]);
+    const pos = X.position({ ...BIG, remaining: 50000 }, [60000], '2027-02-15');
+    assert.deepStrictEqual([pos.inWindow, pos.balance, pos.singleUse], [true, 50000, false]);
+  });
+  await t('day 91: the balance is the principal left (Rs46,000), single use', () => {
+    const pos = X.position({ ...BIG, remaining: 50000 }, [60000], '2027-03-02');
+    assert.deepStrictEqual([pos.inWindow, pos.balance, pos.principalLeft, pos.bonusLeft, pos.singleUse], [false, 46000, 46000, 4000, true]);
+  });
+  await t('nothing spent in 90 days: Rs1,00,000 single use from day 91', () => {
+    assert.strictEqual(X.position(BIG, [], '2027-03-02').balance, 100000);
+  });
+  await t('the bonus never goes over what was given: the whole Rs1,10,000 spent', () => {
+    const parts = X.splitUses(BIG, [60000, 50000]);
+    assert.deepStrictEqual(parts.map(x => x.bonus), [6000, 4000]);
+    assert.strictEqual(parts.reduce((a, x) => a + x.principal, 0), 100000);
+  });
+  await t('single use: a smaller bill is refused, a big enough one takes all of it', () => {
+    const pos = X.position({ ...BIG, remaining: 50000 }, [60000], '2027-03-02');
+    assert.strictEqual(X.usableOn(BIG, 30000, pos), 0);
+    assert.strictEqual(X.usableOn(BIG, 80000, pos), 46000);
+  });
+  await t('in the window it still part-uses', () => {
+    const pos = X.position({ ...BIG, remaining: 50000 }, [60000], '2027-02-15');
+    assert.strictEqual(X.usableOn(BIG, 30000, pos), 30000);
+  });
+  await t('settling after day 90 closes the voucher on the principal left', async () => {
+    const { w, deps } = world({ ...BIG, remaining: 50000 });
+    w.uses.push({ serial_code: BIG.serial_code, order_id: '1', amount: 60000 });
+    deps.today = '2027-03-05';
+    const r = await X.settleUse({ code: BIG.serial_code, used: 46000, orderId: '2', orderName: '#1002', channel: 'store', deps });
+    assert.deepStrictEqual([r.used, r.left, r.closed, r.split.principal, r.split.bonus], [46000, 0, true, 46000, 0]);
+    assert.strictEqual(w.inst.status, 'redeemed');
+  });
+  await t('a voucher issued before the split existed (no bonus recorded) is all principal, no window', () => {
+    const pos = X.position({ value: 13000, remaining: 13000, issued_at: '2026-01-01' }, [], '2027-03-05');
+    assert.deepStrictEqual([pos.inWindow, pos.balance], [true, 13000]);
   });
 
   console.log(`\n${n} savings-voucher part-use tests passed`);

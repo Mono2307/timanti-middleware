@@ -63,7 +63,10 @@ async function issueSavingsVoucher({ plan, d, paid, bonus, today }) {
       .catch(e => log.warn('savings-plan', `voucher ${code} loyalty combine: ${e.message}`));
   }
   log.info('savings-plan', `${plan.draft_name}: ${code} for Rs${amount} (paid ${Math.round(paid)} + bonus ${Math.round(bonus)}), valid to ${validUntil}`);
-  return { code, value: amount, paid: Math.round(paid), bonus: Math.round(bonus), validUntil };
+  // The bonus can be spent until issue day + 90 (redeem.js BONUS_DAYS); after that the money saved is
+  // left, for one purchase.
+  const bonusUntil = R.addDays(today, require('./redeem').BONUS_DAYS);
+  return { code, value: amount, paid: Math.round(paid), bonus: Math.round(bonus), validUntil, bonusUntil };
 }
 
 module.exports = { issueSavingsVoucher };

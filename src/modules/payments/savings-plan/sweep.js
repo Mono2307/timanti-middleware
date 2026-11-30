@@ -197,6 +197,16 @@ async function runSavingsSweep({ dryRun = false, now = Date.now(), only = null }
       results.push({ plan: plan.draft_name, error: e.message });
     }
   }
+  // Savings vouchers past their 90-day bonus window: balance → principal left, single use (redeem.js).
+  if (!only) {
+    try {
+      for (const v of await require('./redeem').expireBonuses({ today, dryRun })) {
+        results.push({ voucher: v.code, action: `${dryRun ? 'would move' : 'moved'} to single use: Rs${v.from} → Rs${v.to} (bonus Rs${v.bonusLapsed} lapsed)` });
+      }
+    } catch (e) {
+      log.error('savings-plan', `day-91 voucher check: ${e.message}`);
+    }
+  }
   // Terminated plans whose voucher is still to issue: on the digest every day.
   if (!only) {
     for (const plan of await store.listPlansByStatus('terminated').catch(() => [])) {
