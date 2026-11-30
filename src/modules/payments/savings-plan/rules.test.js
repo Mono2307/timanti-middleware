@@ -235,4 +235,27 @@ t('status tags', () => {
   assert.ok(!R.isSavingsDraftTags(['buy-plan']));
 });
 
+console.log('28 Nov 2026 rules');
+t('all 10 paid, each in its own month: the full bonus at once, no wait for maturity', () => {
+  const s = at(plan(10), onTime(D10, 10), D10[9]);
+  assert.deepStrictEqual([s.fullyPaid, s.paidAhead, s.redeem.kind, s.redeem.bonus, s.redeem.value], [true, false, 'full', 2000, 22000]);
+});
+t('a few days early is not "paid ahead"', () => {
+  const s = at(plan(10), D10.map(d => pay(R.addDays(d, -5))), D10[9]);
+  assert.deepStrictEqual([s.paidAhead, s.redeem.kind], [false, 'full']);
+});
+t('D384: 5 on time, then the other 5 in one go: paid ahead, month-8 step until maturity', () => {
+  const legs = [...onTime(D10, 5), pay(D10[5], 10000)];
+  const s = at(plan(10), legs, D10[7]);
+  assert.deepStrictEqual([s.fullyPaid, s.paidAhead, s.redeem.kind, s.redeem.pct], [true, true, 'early', 50]);
+  assert.strictEqual(at(plan(10), legs, R.maturityDate(START, 10)).redeem.kind, 'full');
+});
+t('D383: two late in a row typed in afterwards: the plan closed on the day, even though now fully paid', () => {
+  const legs = D10.map((d, i) => pay(i === 7 || i === 8 ? R.addDays(d, 15) : d));
+  const s = at(plan(10), legs, D10[9]);
+  assert.deepStrictEqual([s.fullyPaid, s.terminateNow, s.closePair, s.closeOn], [true, true, [8, 9], R.addDays(D10[8], 8)]);
+  assert.notStrictEqual(s.redeem.kind, 'full');
+  assert.strictEqual(R.payoutFor(plan(10), s, 'full').ok, false);
+});
+
 console.log(`\n${n} savings-plan rule tests passed`);

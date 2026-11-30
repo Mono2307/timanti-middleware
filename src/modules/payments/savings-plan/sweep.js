@@ -103,9 +103,18 @@ async function sweepPlan(plan, today, { dryRun }) {
   }
   if (st.overpaid > 0) out.digest.push(digestRow(plan, `Paid ${rupees(st.overpaid)} more than the plan. It goes on the voucher; check it was meant.`));
 
-  // 3. Fully paid. On or after the maturity date: the customer is told, the store issues the voucher
-  //    with the full bonus. Before it (prepaid): the bonus waits for the maturity date (founder, 23 Nov
-  //    2026), so the customer is told that once and nothing is issued yet.
+  // 3a. Termination: two instalments in a row late. Checked before "fully paid", because payments typed
+  //     in afterwards with past dates can show a plan fully paid that had already closed (D383).
+  if (st.terminateNow) {
+    const why = notify.closedWhy(st);
+    if (dryRun) return { ...out, action: `would terminate: ${why}` };
+    await terminatePlan(plan, d, st, today, why);
+    return { ...out, action: 'terminated' };
+  }
+
+  // 3b. Fully paid. Each instalment in its own month, or the maturity date reached: the customer is
+  //    told, the store issues the voucher with the full bonus (founder, 28 Nov 2026). Paid ahead before the
+  //    maturity date: the bonus waits for it (founder, 23 Nov 2026), so the customer is told that once.
   if (st.fullyPaid) {
     if (st.redeem.kind !== 'full') {
       if (await once(plan, st.n, 'customer', 'prepaid', dryRun, () => notify.sendPrepaid(plan, d, st))) out.sent.push('prepaid');
@@ -114,7 +123,7 @@ async function sweepPlan(plan, today, { dryRun }) {
     if (await once(plan, st.n, 'customer', 'fullypaid', dryRun, () => notify.sendFullyPaid(plan, d, st))) out.sent.push('fully paid');
     await once(plan, st.n, 'staff', 'fullypaid', dryRun, () => notify.toStore(plan, d, {
       subject: 'fully paid — issue the voucher', heading: 'fully paid',
-      body: 'Every instalment is paid and the plan has reached its maturity date. Check the payments, then open the savings plan screen and press Issue voucher.',
+      body: 'Every instalment is paid. Check the payments, then open the savings plan screen and press Issue voucher.',
       facts: [{ label: 'Paid', value: rupees(st.paid) }, { label: 'Late payments', value: String(st.lateCount) },
         { label: 'Voucher', value: rupees(st.redeem.value) }],
     }));
@@ -122,13 +131,6 @@ async function sweepPlan(plan, today, { dryRun }) {
     return { ...out, action: 'fully paid — voucher to issue' };
   }
 
-  // 4. Termination: two instalments in a row late.
-  if (st.terminateNow) {
-    const why = notify.closedWhy(st);
-    if (dryRun) return { ...out, action: `would terminate: ${why}` };
-    await terminatePlan(plan, d, st, today, why);
-    return { ...out, action: 'terminated' };
-  }
 
   // 5. Late warnings: the next instalment has become late; the plan closes within a few days.
   if (st.warn) {

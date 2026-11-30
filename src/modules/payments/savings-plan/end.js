@@ -60,7 +60,11 @@ function choices(plan, st) {
   const out = [];
   // A prepaid plan before its maturity date: 'stopped' is the customer taking the voucher now, with no bonus.
   const stopLabel = st.fullyPaid ? 'Issue the voucher now (paid ahead: no bonus before the maturity date)' : 'Customer stops the plan (no bonus)';
-  for (const [how, label] of [['full', 'Issue the voucher'], ['early', 'Redeem early'], ['stopped', stopLabel]]) {
+  // Paid ahead, before the maturity date: say when the full voucher comes, so "Redeem early" is not a surprise.
+  const fullLater = st.fullyPaid && st.redeem.kind !== 'full' && !st.terminateNow
+    ? ` — paid ahead: the full voucher Rs${(st.paid + Math.round(st.A * ((R.PLANS[st.n] || {}).fullPct || 0) / 100 * st.bonusKeepPct / 100)).toLocaleString('en-IN')} comes on ${st.maturity}`
+    : '';
+  for (const [how, label] of [['full', 'Issue the voucher'], ['early', 'Redeem early' + fullLater], ['stopped', stopLabel + (fullLater && !st.redeem.kind.startsWith('e') ? fullLater : '')]]) {
     // On an early-redemption step, stopping pays exactly what redeeming early does: show only Redeem early.
     if (how === 'stopped' && out.some(c => c.how === 'early')) continue;
     const p = R.payoutFor(plan, st, how);

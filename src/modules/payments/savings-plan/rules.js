@@ -23,9 +23,14 @@
 //   - A closing plan pays a voucher for the money paid, plus the bonus of the early-redemption step
 //     already reached (10-month plan), with the late cut. A bonus earned is never taken back; only the
 //     bonus still to come is lost (founder, 18 Nov 2026).
-//   - Paid in full early (prepaid): no bonus in advance (founder, 23 Nov 2026, PREPAID_BONUS_NOW =
-//     false). Redeemed before the maturity date, the voucher carries only the bonus earned by then (a
-//     step reached); left until the maturity date, it gets the full bonus.
+//   - Every instalment paid, each in its own month (founder, 28 Nov 2026): the full bonus at once, less
+//     the late cut, without waiting for the maturity date.
+//   - Paid AHEAD (an instalment covered before the previous instalment's due date, i.e. more than a
+//     month early): no bonus in advance (founder, 23 Nov 2026, PREPAID_BONUS_NOW = false). Redeemed
+//     before the maturity date, the voucher carries only the bonus earned by then (a step reached);
+//     left until the maturity date, it gets the full bonus.
+//   - Two late in a row closes the plan even when the payments are typed in afterwards with their real
+//     (past) dates and the plan now looks fully paid (founder, 28 Nov 2026: D383).
 //   - The customer stopping the plan is a termination too, on the same terms.
 //   - Never a cash refund.
 //
@@ -147,6 +152,7 @@ function savingsState(plan, legs, today) {
   let paid = 0;
   const coveredOn = Array(n + 1).fill(null);
   const late = Array(n + 1).fill(false);
+  const ahead = Array(n + 1).fill(false);
   const oddPayments = [];
   for (const p of pays) {
     const before = Math.floor(paid / A);
@@ -157,12 +163,15 @@ function savingsState(plan, legs, today) {
       const on = p.date || dates[q - 1];
       coveredOn[q] = on;
       late[q] = daysBetween(dates[q - 1], on) > LATE_GRACE_DAYS;
+      // Paid ahead: covered before the previous instalment was even due (more than a month early).
+      ahead[q] = q >= 2 && on < dates[q - 2];
     }
   }
   const paidCount = A > 0 ? Math.min(n, Math.floor(paid / A)) : 0;
   const lateCount = late.filter(Boolean).length;
   const fullyPaid = n > 0 && paidCount >= n;
   const overpaid = Math.max(0, paid - n * A);
+  const paidAhead = ahead.some(Boolean);
 
   const next = fullyPaid ? null : { k: paidCount + 1, due: dates[paidCount] };
   const overdueDays = next && next.due < now ? daysBetween(next.due, now) : 0;
@@ -180,7 +189,9 @@ function savingsState(plan, legs, today) {
   };
   let closeOn = null;
   let closePair = null;
-  if (!fullyPaid) {
+  // A fully paid plan is checked too: two instalments in a row that were covered late mean the plan
+  // closed on the day the second became late, whenever the payments were typed in.
+  {
     for (let k = 1; k <= n; k++) {
       const a = lateDay(k), b = lateDay(k + 1);
       if (!a || !b) continue;
@@ -201,7 +212,7 @@ function savingsState(plan, legs, today) {
 
   const state = {
     n, A, dates, maturity,
-    paid, paidCount, overpaid, lateCount, bonusKeepPct: bonusKeepPct(lateCount), bonusOk: lateCount < BONUS_CUTS[BONUS_CUTS.length - 1].late, oddPayments,
+    paid, paidCount, overpaid, paidAhead, lateCount, bonusKeepPct: bonusKeepPct(lateCount), bonusOk: lateCount < BONUS_CUTS[BONUS_CUTS.length - 1].late, oddPayments,
     next, overdueDays, lateOn, closeOn, closePair, terminateNow, warn, dueNow: Math.max(0, dueNow), fullyPaid,
   };
   state.redeem = redeemOptions(plan, state, now);
@@ -214,7 +225,8 @@ function savingsState(plan, legs, today) {
 }
 
 // What the plan pays out if it is redeemed (or ends) today. Pure.
-//   kind 'full'   every instalment paid (on or before maturity) — the plan's full bonus
+//   kind 'full'   every instalment paid, each in its own month — the plan's full bonus. Paid ahead:
+//                 only from the maturity date. Never on a plan that has closed (two late in a row).
 //        'early'  a 10-month plan on an early-redemption step (5 paid from month 6, 7 from month 8)
 //        'none'   nothing earns a bonus yet: stopping now returns the money paid, no bonus
 //   pct (the share of one instalment, after the late cut), bonus, value = paid + bonus.
@@ -223,7 +235,7 @@ function redeemOptions(plan, st, today) {
   const rules = PLANS[st.n] || { fullPct: 0, steps: [] };
   let kind = 'none';
   let pct = 0;
-  if (st.fullyPaid && (PREPAID_BONUS_NOW || today >= st.maturity)) { kind = 'full'; pct = rules.fullPct; }
+  if (st.fullyPaid && !st.terminateNow && (PREPAID_BONUS_NOW || !st.paidAhead || today >= st.maturity)) { kind = 'full'; pct = rules.fullPct; }
   else {
     for (const s of rules.steps) {
       if (st.paidCount >= s.paid && today >= st.dates[s.month - 1]) { kind = 'early'; pct = s.pct; break; }
