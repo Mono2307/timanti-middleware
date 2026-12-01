@@ -1,0 +1,13 @@
+api_version = "2026-01"
+
+[[extensions]]
+name = "t:name"
+handle = "repair-staff-approval"
+type = "ui_extension"
+
+# Admin action: "Approve repair estimate" under More actions on a draft order. Staff record a
+# customer's verbal yes to a repair estimate they never approved themselves. Kept out of the
+# Jewellery Workspace on purpose — that panel is already long.
+[[extensions.targeting]]
+module = "./src/RepairStaffApproval.jsx"
+target = "admin.draft-order-details.action.render"

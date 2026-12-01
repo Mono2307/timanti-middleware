@@ -969,7 +969,8 @@ async function processRepairDraftUpdate(incomingDraft, getShopifyToken, assignRe
       try {
         await repairSendEmail({
           internal: true,
-          subject: `Store Payment Approved — ${draft.name} — ${customerName} — Rs.${amount}`,
+          // repair-staff-approved: staff took the customer's yes by phone/message (staff_approval.js).
+          subject: `Store Payment Approved${tags.includes('repair-staff-approved') ? ' (by staff for customer)' : ''} — ${draft.name} — ${customerName} — Rs.${amount}`,
           html:    buildRepairHqCompleteReadyHtml({
             customerName, draftRef: draft.name, amount, completeUrl,
             ...(await repairContext(draft, token)),
@@ -1169,6 +1170,9 @@ function registerRepairRoutes(app, getShopifyToken) {
 
   // Outside-piece intake form and photo upload.
   require('./outside/routes').register(app);
+
+  // Staff recording a customer's verbal yes to an estimate ("Approve repair estimate" action).
+  require('./staff_approval').register(app);
 
   // ── Line items on the linked repair order ──────────────────────────────────
   // WHY THIS LOOKUP LIVES HERE AND NOT IN THE EXTENSION

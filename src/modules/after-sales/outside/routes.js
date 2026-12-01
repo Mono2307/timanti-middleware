@@ -28,7 +28,8 @@ const PHOTO_MAX_BYTES = 15 * 1024 * 1024;
 function requireStaffSession(req, res, next) {
   try {
     const h = String(req.headers.authorization || '');
-    verifySessionToken(h.startsWith('Bearer ') ? h.slice(7).trim() : '', {
+    // The verified claims ride on the request: `sub` is the staff user, for routes that audit who acted.
+    req.staffSession = verifySessionToken(h.startsWith('Bearer ') ? h.slice(7).trim() : '', {
       clientId: config.loyalty.mfmClientId,
       clientSecrets: config.loyalty.proxySecrets,
       shopDomain: config.shopify.storeUrl,
@@ -192,4 +193,4 @@ function register(app) {
     express.raw({ type: 'image/*', limit: PHOTO_MAX_BYTES }), uploadPhoto);
 }
 
-module.exports = { register, intakeTags };
+module.exports = { register, intakeTags, requireStaffSession };
