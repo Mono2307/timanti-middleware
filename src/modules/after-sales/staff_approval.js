@@ -6,8 +6,8 @@
  *   POST /api/repairs/staff-approve   { draftId, note }
  *
  * For the customer who got the estimate email and never clicked either button. Staff phone or
- * message them, explain the figure, and hear a clear yes. The "Approve repair estimate" admin
- * action (More actions on a draft order) calls this route.
+ * message them, explain the figure, and hear a clear yes. The "Approve repair for
+ * customer" button at the top of the Jewellery Workspace calls this route.
  *
  * It does exactly what the customer's own "I'll pay at the store" click does (POST
  * /repairs/approve-store): it adds `repair-store-approved`, and the draft webhook's Trigger 0c then
@@ -39,6 +39,7 @@ function approvalState(draft) {
   const name = draft?.name || 'This draft';
   if (draft?.status === 'completed') return { ok: false, code: 409, error: `${name} is already completed.` };
   if (FREE_TAGS.some(t => tags.includes(t))) return { ok: false, code: 409, error: `${name} is a free repair — there is no estimate to approve.` };
+  if (tags.includes('repair-complete')) return { ok: false, code: 409, error: `${name} is already marked complete.` };
   if (tags.includes('repair-paid')) return { ok: false, code: 409, error: `${name} is already paid online, so it is already approved.` };
   if (tags.includes(APPROVED_TAG)) {
     return { ok: false, code: 409, error: `${name} is already approved${tags.includes(STAFF_TAG) ? ' (by staff)' : ' by the customer'}.` };

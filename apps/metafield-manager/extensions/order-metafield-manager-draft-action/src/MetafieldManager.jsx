@@ -1,5 +1,6 @@
 /** @jsxImportSource preact */
 import { useEffect, useRef, useState } from "preact/hooks";
+import StaffRepairApproval from "../../../shared/components/StaffRepairApproval.jsx";
 
 /**
  * Shared workflow-metafield manager rendered by both the Draft Order and Order
@@ -2175,6 +2176,16 @@ export default function MetafieldManager({ surface = "block" } = {}) {
     </>
   );
 
+  // Top of the workspace, not down in the Repair section: it only appears while a paid repair is
+  // waiting for the customer's approval, which is exactly when staff are looking for it.
+  const renderStaffApproval = () => (ctx.scope === "draft" && ownerId ? (
+    <StaffRepairApproval
+      draftId={ownerId}
+      tags={docTags}
+      onApproved={() => setTimeout(() => setRefreshTick((t) => t + 1), 3000)}
+    />
+  ) : null);
+
   const renderSections = () =>
     sections.flatMap((section) => {
       const block = (
@@ -2267,6 +2278,7 @@ export default function MetafieldManager({ surface = "block" } = {}) {
       <s-admin-action heading="Jewellery Workspace — all fields">
         <s-stack direction="block" gap="large-100">
           {renderBanners()}
+        {renderStaffApproval()}
           {renderSections()}
         </s-stack>
         <s-button
@@ -2297,6 +2309,7 @@ export default function MetafieldManager({ surface = "block" } = {}) {
     <s-admin-block heading="Jewellery Workspace">
       <s-stack direction="block" gap="large-100">
         {renderBanners()}
+        {renderStaffApproval()}
         <s-button onClick={showAllFields}>Show all fields</s-button>
         {renderSections()}
         <s-stack direction="inline" gap="base" alignItems="center">

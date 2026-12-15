@@ -1171,7 +1171,7 @@ function registerRepairRoutes(app, getShopifyToken) {
   // Outside-piece intake form and photo upload.
   require('./outside/routes').register(app);
 
-  // Staff recording a customer's verbal yes to an estimate ("Approve repair estimate" action).
+  // Staff recording a customer's verbal yes to an estimate (Jewellery Workspace button).
   require('./staff_approval').register(app);
 
   // ── Line items on the linked repair order ──────────────────────────────────

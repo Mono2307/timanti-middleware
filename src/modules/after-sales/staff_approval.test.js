@@ -36,6 +36,9 @@ t('paid online (estimate-sent tag removed by that path) → refused as paid', ()
 t('free repair → refused', () => {
   for (const tag of ['free-repair', 'repair-free']) assert.strictEqual(approvalState(draft(`${tag}, repair-estimate-sent`)).ok, false);
 });
+t('repair already complete → refused', () => {
+  assert.strictEqual(approvalState(draft('repair-estimate-sent, repair-complete')).ok, false);
+});
 t('completed draft → refused', () => {
   assert.strictEqual(approvalState(draft('repair-estimate-sent', { status: 'completed' })).ok, false);
 });
