@@ -36,6 +36,7 @@ function world(inst) {
     },
     priorUses: async () => w.uses.map(u => u.amount),
     today: w.today || '2026-12-01',
+    planOf: async () => ({ end_kind: w.endKind || 'full' }),
   };
   return { w, deps };
 }
@@ -188,6 +189,49 @@ const SSV = { serial_code: 'SSV27-KAHSR-0001', value: 22000, remaining: 22000, s
   await t('a voucher issued before the split existed (no bonus recorded) is all principal, no window', () => {
     const pos = X.position({ value: 13000, remaining: 13000, issued_at: '2026-01-01' }, [], '2027-03-05');
     assert.deepStrictEqual([pos.inWindow, pos.balance], [true, 13000]);
+  });
+
+  console.log('single use when the plan ended before its end (founder, 3 Dec 2026)');
+  const EARLY = { ...BIG, value: 51250, remaining: 51250, paid_part: 50000, bonus_part: 1250 };
+  await t('only a plan seen through to the end is multi-use', async () => {
+    assert.deepStrictEqual(['full', 'early', 'stopped', 'terminated', null].map(end_kind => X.isSingleUsePlan({ end_kind })), [false, true, true, true, false]);
+    assert.strictEqual((await X.withUseRule(EARLY, { planOf: async () => ({ end_kind: 'early' }) })).single_use, true);
+    assert.strictEqual((await X.withUseRule(EARLY, { planOf: async () => ({ end_kind: 'full' }) })).single_use, false);
+  });
+  await t('inside the 90 days: the whole Rs51,250 on one bill, a smaller bill refused', () => {
+    const pos = X.position({ ...EARLY, single_use: true }, [], '2026-12-20');
+    assert.deepStrictEqual([pos.inWindow, pos.singleUse, pos.balance], [true, true, 51250]);
+    assert.strictEqual(X.usableOn(EARLY, 51000, pos), 0);
+    assert.strictEqual(X.usableOn(EARLY, 90000, pos), 51250);
+  });
+  await t('after the 90 days: the Rs50,000 saved, still one bill', () => {
+    const pos = X.position({ ...EARLY, single_use: true }, [], '2027-03-02');
+    assert.deepStrictEqual([pos.singleUse, pos.balance], [true, 50000]);
+  });
+  await t('a voucher with no bonus stays at its value, one bill, all year', () => {
+    const pos = X.position({ ...BIG, value: 10000, remaining: 10000, paid_part: 10000, bonus_part: 0, single_use: true }, [], '2027-11-01');
+    assert.deepStrictEqual([pos.singleUse, pos.balance], [true, 10000]);
+  });
+  await t('settling one use closes it, and the bonus part is kept for the invoice', async () => {
+    const { w, deps } = world(EARLY);
+    w.endKind = 'early';
+    const r = await X.settleUse({ code: EARLY.serial_code, used: 51250, orderId: '1', orderName: '#1001', channel: 'store', deps });
+    assert.deepStrictEqual([r.closed, r.left, r.split.principal, r.split.bonus], [true, 0, 50000, 1250]);
+    assert.deepStrictEqual([w.inst.status, w.made, w.plan], ['redeemed', [], ['spent']]);
+  });
+  await t('past uses are read by used_at, the column the table has', async () => {
+    const seen = [];
+    const q = { select: (c) => { seen.push(c); return q; }, eq: () => q, order: async (c) => { seen.push(c); return { data: [{ amount: '1200' }], error: null }; } };
+    assert.deepStrictEqual(await X.usedAmounts({ from: () => q }, 'SSV'), [1200]);
+    assert.deepStrictEqual(seen, ['amount, used_at', 'used_at']);
+  });
+  await t('the voucher email carries its terms, for each kind', () => {
+    const { voucherTerms } = require('./notify');
+    const v = { value: 51250, paid: 50000, bonus: 1250, validUntil: '2027-12-01', bonusUntil: '2027-03-01' };
+    const one = voucherTerms({ ...v, singleUse: true }).join(' ');
+    assert.ok(/one purchase only/.test(one) && /1,250/.test(one) && !/as many purchases/.test(one));
+    assert.ok(!/bonus/.test(voucherTerms({ ...v, bonus: 0, singleUse: true }).join(' ')));
+    assert.ok(/as many purchases/.test(voucherTerms({ ...v, singleUse: false }).join(' ')));
   });
 
   console.log(`\n${n} savings-voucher part-use tests passed`);

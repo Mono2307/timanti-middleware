@@ -11,6 +11,7 @@ const T = require('../../../integrations/email/templates');
 const { config } = require('../../../core/config');
 const R = require('./rules');
 const { adminDraftUrl, todayIst } = require('./draft');
+const { BONUS_DAYS } = require('./redeem');
 
 const STORE = () => config.email.store || 'hsrstore@timanti.in';
 // The store's WhatsApp (config.savingsPlan.whatsapp; default the offline number, templates.js SUPPORT_PHONE).
@@ -29,6 +30,22 @@ function whatsappToStore(plan, { early = Number(plan.months) === 10 } = {}) {
     label: early ? 'Ask about redeeming early on WhatsApp' : 'Message us on WhatsApp' };
 }
 
+// The voucher's own terms, on the email that carries it. voucher: voucher.js issueSavingsVoucher.
+function voucherTerms(voucher) {
+  const by = T.planDate(voucher.bonusUntil);
+  return [
+    `Valid until ${T.planDate(voucher.validUntil)}, online or at the store.`,
+    `For ${WHERE}.`,
+    ...(voucher.singleUse
+      ? [`For one purchase only. The whole voucher is used on one bill, so the pieces with diamonds on that bill must come to at least the value of the voucher. No balance is kept.`,
+        ...(voucher.bonus > 0 ? [`The bonus of ${rupees(voucher.bonus)} can be used until ${by}. After that the voucher is worth the ${rupees(voucher.paid)} you saved.`] : [])]
+      : [`Until ${by} you can spend it over as many purchases as you like, bonus included. The balance stays on the voucher.`,
+        `After ${by}, the bonus on the amount not yet spent ends. What is left of the ${rupees(voucher.paid)} you saved is then for one purchase, on a bill of at least that amount.`]),
+    'It is in your name and cannot be used by another customer.',
+    'It cannot be exchanged for cash.',
+  ];
+}
+
 // The plan's terms, as the bullets in every customer email.
 function termsFor(plan) {
   const A = Number(plan.instalment);
@@ -45,11 +62,13 @@ function termsFor(plan) {
       ? 'Two late payments in a row close the plan. What you have paid then comes back as a Savings Scheme Voucher, with any early-redemption bonus already reached (month 6 or month 8) but not the bonus still to come.'
       : 'Two late payments in a row close the plan. What you have paid then comes back as a Savings Scheme Voucher, without the bonus.',
     'Paying ahead is welcome, but the bonus is not paid in advance: redeem before the end of the plan and you get only the bonus earned by then.',
+    `Complete the plan and you can spend your voucher over several purchases. The bonus can be spent for ${BONUS_DAYS} days; after that, what is left of the money you saved is for one purchase.`,
+    'If the plan ends early for any reason (redeemed early, stopped, or closed for late payments), the voucher is for one purchase only.',
     `Your Savings Scheme Voucher is valid for 1 year on ${WHERE}. There are no cash refunds.`,
   ];
 }
 
-async function toCustomer(plan, { subject, heading, body, st, link, sms, terms = false, early }) {
+async function toCustomer(plan, { subject, heading, body, st, link, sms, terms = false, termsTitle, early }) {
   const phone = phoneOf(plan.customer_phone);
   if (sms && phone) await sendSMS(phone, sms);
   const wa = whatsappToStore(plan, early === undefined ? {} : { early });
@@ -60,7 +79,7 @@ async function toCustomer(plan, { subject, heading, body, st, link, sms, terms =
       draftName: plan.draft_name, heading, body,
       payUrl: link ? link.shortUrl : null, amount: link ? link.amount : 0,
       rows: st ? st.rows : null, paid: st ? st.paid : 0,
-      terms: terms ? termsFor(plan) : null, whatsappUrl: wa.url, whatsappLabel: wa.label,
+      terms: Array.isArray(terms) ? terms : terms ? termsFor(plan) : null, termsTitle, whatsappUrl: wa.url, whatsappLabel: wa.label,
     }),
   });
 }
@@ -139,7 +158,7 @@ async function sendEarlyOpen(plan, d, st) {
     subject: `You can now redeem your savings plan early: ${rupees(r.value)}`, heading: 'You can redeem your plan early',
     body: who(plan, `you have paid ${st.paidCount} instalments, so you can redeem your plan now for <strong>${rupees(r.value)}</strong>`
       + ` (${rupees(st.paid)} saved plus a bonus of ${rupees(r.bonus)}).${cutLine(st)}`
-      + ` Or keep saving: pay all ${st.n} and your voucher is <strong>${rupees(atEnd)}</strong>. To redeem, message us on WhatsApp.`),
+      + ` Or keep saving: pay all ${st.n} and your voucher is <strong>${rupees(atEnd)}</strong>. A voucher redeemed early is for one purchase only. To redeem, message us on WhatsApp.`),
     st, early: true,
   });
 }
@@ -152,7 +171,7 @@ async function sendPrepaid(plan, d, st) {
     subject: 'Your savings plan is fully paid', heading: 'Your savings plan is fully paid',
     body: who(plan, `you have paid all ${st.n} instalments, <strong>${rupees(st.paid)}</strong>, ahead of time. Thank you. `
       + `Your bonus is added on <strong>${T.planDate(st.maturity)}</strong>, when your Savings Scheme Voucher will be <strong>${rupees(atEnd)}</strong>.${cutLine(st)} `
-      + `If you want your voucher before then, you get only the bonus earned so far: today that comes to <strong>${rupees(r.value)}</strong>. Message us on WhatsApp.`),
+      + `If you want your voucher before then, you get only the bonus earned so far: today that comes to <strong>${rupees(r.value)}</strong>, for one purchase only. Message us on WhatsApp.`),
     st, early: false,
   });
 }
@@ -187,7 +206,7 @@ async function sendTerminated(plan, d, st, { stopped = false } = {}) {
     body: who(plan, stopped
       ? `your savings plan has been closed as you asked. The <strong>${rupees(st.paid)}</strong> you saved comes back to you as a Savings Scheme Voucher${keptLine(st)}.`
       : `${closedWhy(st)}, so your savings plan has closed. The <strong>${rupees(st.paid)}</strong> you saved comes back to you as a Savings Scheme Voucher${keptLine(st)}.`)
-      + ' Our store team will send it to you shortly.',
+      + ' It is for one purchase, within 1 year. Our store team will send it to you shortly.',
     st, early: false,
   });
 }
@@ -198,11 +217,9 @@ async function sendVoucherIssued(plan, d, voucher) {
     body: who(plan, `your Savings Scheme Voucher <strong>${voucher.code}</strong> is worth <strong>${rupees(voucher.value)}</strong>`
       + (voucher.bonus > 0 ? ` (${rupees(voucher.paid)} saved plus a bonus of ${rupees(voucher.bonus)})` : '')
       + `. Use it online or at the store until <strong>${T.planDate(voucher.validUntil)}</strong>, on ${WHERE}.`
-      + (voucher.bonus > 0 && voucher.bonusUntil
-        ? ` Spend it by <strong>${T.planDate(voucher.bonusUntil)}</strong> to get the full bonus, over as many purchases as you like.`
-          + ` After that date, the bonus on the amount not yet spent ends, and what you saved (${rupees(voucher.paid)}, less what you have spent) is kept for you for one purchase.`
-        : '')),
-    early: false,
+      + (voucher.singleUse ? ' It is for <strong>one purchase</strong>.' : '')
+      + (voucher.bonus > 0 ? ` Spend it by <strong>${T.planDate(voucher.bonusUntil)}</strong> to get the full bonus${voucher.singleUse ? '' : ', over as many purchases as you like'}.` : '')),
+    early: false, terms: voucherTerms(voucher), termsTitle: 'Terms of your voucher',
   });
 }
 
@@ -258,7 +275,7 @@ async function sendDigest(rows, { today } = {}) {
 
 module.exports = {
   toHq,
-  termsFor, whatsappToStore, whatsappToCustomer, closedWhy,
+  termsFor, voucherTerms, whatsappToStore, whatsappToCustomer, closedWhy,
   sendStarted, sendDue, sendLateWarning, sendReceived, sendEarlyOpen, sendPrepaid, sendFullyPaid, sendTerminated, sendVoucherIssued, sendVoucherBalance,
   toStore, sendDigest,
 };

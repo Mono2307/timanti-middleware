@@ -42,6 +42,7 @@ const R = require('./rules');
 const store = require('./store');
 const notify = require('./notify');
 const { issueVoucher, choices, CLAIM } = require('./end');
+const { isSingleUsePlan } = require('./redeem');
 const { runSavingsSweep, sweepPlan, linkAmount } = require('./sweep');
 const { takeSnapshot } = require('./restore');
 const { supabase } = require('../../../core/supabase');
@@ -96,19 +97,20 @@ async function planOn(draftId) {
 
 // The Savings Scheme Voucher as it stands: the ledger row (original value, what is left, valid until)
 // and every purchase it was used on (savings_voucher_uses).
-async function voucherDetail(code) {
+async function voucherDetail(code, plan = null) {
   if (!code || code === CLAIM) return null;
   const { data: inst } = await supabase.from('credit_instruments')
     .select('serial_code, value, remaining, paid_part, bonus_part, status, expires_at, target_draft_id')
     .eq('instrument_type', 'voucher').eq('serial_code', code).maybeSingle();
   if (!inst) return null;
   const { data: uses } = await supabase.from('savings_voucher_uses')
-    .select('order_name, order_id, amount, balance_after, channel, created_at').eq('serial_code', code).order('created_at');
+    .select('order_name, order_id, amount, balance_after, channel, used_at').eq('serial_code', code).order('used_at');
   const left = inst.remaining != null ? Number(inst.remaining) : (inst.status === 'redeemed' ? 0 : Number(inst.value));
   return {
     code, value: Number(inst.value), left, paidPart: Number(inst.paid_part || 0), bonusPart: Number(inst.bonus_part || 0),
+    singleUse: isSingleUsePlan(plan),
     status: inst.status, validUntil: inst.expires_at, heldOnDraft: inst.status === 'applied' ? inst.target_draft_id : null,
-    uses: (uses || []).map(u => ({ order: u.order_name || u.order_id, amount: Number(u.amount), left: Number(u.balance_after), channel: u.channel, on: u.created_at })),
+    uses: (uses || []).map(u => ({ order: u.order_name || u.order_id, amount: Number(u.amount), left: Number(u.balance_after), channel: u.channel, on: u.used_at })),
   };
 }
 
@@ -118,7 +120,7 @@ async function view(d, plan, { startOn = null } = {}) {
   const from = isIsoDate(startOn) && startOn <= today && startOn >= addMonths(today, -BACKDATE_MONTHS) ? startOn : today;
   if (plan) {
     const st = R.savingsState(plan, d.legs, today);
-    const voucher = await voucherDetail(plan.voucher_code).catch(() => null);
+    const voucher = await voucherDetail(plan.voucher_code, plan).catch(() => null);
     return {
       ok: true, draft: d.draft.name, customer: d.customer, storeModes: STORE_MODES, today,
       voucher,

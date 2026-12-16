@@ -124,8 +124,12 @@ async function estimateFinal(plan, d) {
 
 // The product change: write today's rates and ask the engine for the reprice. Throws (and changes
 // nothing) if any piece has no rate.
-async function startReprice(plan, d, tag = CHANGE_REPRICE_TAG) {
-  const rates = await todaysRates(plan, d);
+// locked: the rate per jewellery line to price at instead of today's (a variant change that keeps the
+// gold rate lock, change.js).
+async function startReprice(plan, d, tag = CHANGE_REPRICE_TAG, { locked = null } = {}) {
+  const rates = locked
+    ? productLines(d.draft.line_items).map((li, idx) => ({ idx, title: li.title || '', newRate: locked[idx] }))
+    : await todaysRates(plan, d);
   if (!rates.length) throw new Error('no jewellery lines to reprice');
   const missing = rates.filter(r => !r.newRate);
   if (missing.length) throw new Error(`no gold rate today for: ${missing.map(r => r.title || `line ${r.idx + 1}`).join(', ')}`);

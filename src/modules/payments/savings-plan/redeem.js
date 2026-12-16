@@ -31,6 +31,11 @@
 //     the example; Rs1,00,000 if nothing was spent). It is SINGLE USE: one bill takes all of it, so the
 //     store refuses it on a smaller studded bill and the online code needs a basket of at least the
 //     balance. It stays valid until the voucher's expiry (12 months from issue).
+//   - SINGLE USE FROM THE START (founder, 3 Dec 2026): a plan that ended any way other than being seen
+//     through to the end (redeemed early, closed for late payments, stopped, taken before maturity on a
+//     plan paid ahead) pays a voucher for ONE purchase. Its bonus, if any, still ends after day 90. Like
+//     the day-91 balance, one bill takes all of it and a smaller bill is refused. Nothing is stored for
+//     this: it is the plan's end_kind (isSingleUsePlan), so it holds for every voucher already issued.
 //   - the savings sweep (expireBonuses) makes the day-91 change in the ledger and re-makes the online
 //     code; apply and settle work it out themselves too, so nothing depends on the sweep having run.
 
@@ -49,6 +54,16 @@ const plusDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400
 // The last day the bonus can be spent (issue day + 90), or null for a row with no issue date.
 const bonusUntil = (inst) => (inst && inst.issued_at ? plusDays(istDay(inst.issued_at), BONUS_DAYS) : null);
 
+// Pure: only a plan seen through to the end ('full') pays a voucher that can be spent in parts.
+const isSingleUsePlan = (plan) => Boolean(plan && plan.end_kind && plan.end_kind !== 'full');
+
+// The ledger row with single_use set from its plan. Throws if the plan cannot be read.
+async function withUseRule(inst, deps = {}) {
+  if (!inst) return inst;
+  const plan = await (deps.planOf || require('./store').getPlanByVoucher)(inst.serial_code);
+  return { ...inst, single_use: isSingleUsePlan(plan) };
+}
+
 // Pure: each purchase split into principal and bonus, in order. amounts: what each use took.
 function splitUses(inst, amounts) {
   const paid = Number(inst && inst.paid_part) || 0;
@@ -66,7 +81,7 @@ function splitUses(inst, amounts) {
 // Pure: where the voucher stands on `today` after the purchases in `amounts` (oldest first).
 //   inWindow, bonusUntil, principalUsed, bonusUsed, principalLeft, bonusLeft,
 //   balance     what can be spent now (in the window: what is left; after it: the principal left)
-//   singleUse   after the window: one bill takes the whole balance
+//   singleUse   one bill takes the whole balance: after the window, or inst.single_use (withUseRule)
 function position(inst, amounts, today) {
   const parts = splitUses(inst, amounts);
   const principalUsed = r2(parts.reduce((s, x) => s + x.principal, 0));
@@ -80,7 +95,7 @@ function position(inst, amounts, today) {
   return {
     inWindow, bonusUntil: until, principalUsed, bonusUsed, principalLeft, bonusLeft: r2(Math.max(0, bonus - bonusUsed)),
     balance: inWindow ? remaining : r2(Math.min(remaining, principalLeft)),
-    singleUse: !inWindow,
+    singleUse: !inWindow || Boolean(inst && inst.single_use),
   };
 }
 
@@ -88,7 +103,7 @@ const isSavingsCode = (code) => /^SSV/i.test(String(code || '').trim());
 // What is left on the voucher. Rows issued before part use existed have no `remaining`: their value.
 const remainingOf = (inst) => r2(inst && inst.remaining !== null && inst.remaining !== undefined ? inst.remaining : inst && inst.value);
 // How much of the voucher a bill of `billNet` (after every other credit) takes. pos (position()) when
-// known: after the 90-day window the balance is the principal left and it is all or nothing.
+// known: a single-use voucher (position().singleUse) is all or nothing.
 function usableOn(inst, billNet, pos = null) {
   const bill = Number(billNet) || 0;
   if (pos && pos.singleUse) return bill + 0.5 >= pos.balance ? r2(pos.balance) : 0;
@@ -98,7 +113,7 @@ function usableOn(inst, billNet, pos = null) {
 
 // The purchases already made on a voucher, oldest first (amounts).
 async function usedAmounts(db, code) {
-  const { data, error } = await db.from(USES).select('amount, created_at').eq('serial_code', code).order('created_at');
+  const { data, error } = await db.from(USES).select('amount, used_at').eq('serial_code', code).order('used_at');
   if (error) throw new Error(`${USES} read: ${error.message}`);
   return (data || []).map(u => Number(u.amount) || 0);
 }
@@ -195,17 +210,19 @@ async function settleUse({ code, used, orderId, orderName, channel, deps = {} })
   const discount = deps.discount || { makeDiscount, deleteDiscount };
   const plans = deps.plans || require('./plans');
   try {
-    const inst = await ci.getBySerial(db, { instrumentType: 'voucher', serialCode: code });
+    let inst = await ci.getBySerial(db, { instrumentType: 'voucher', serialCode: code });
     if (!inst) { log.warn('savings-plan', `settle ${code}: not in the ledger`); return null; }
+    // The sale has happened: if the plan cannot be read, settle anyway and keep any balance.
+    inst = await withUseRule(inst, deps).catch(e => { log.error('savings-plan', `${code}: single-use check: ${e.message}`); return inst; });
     const prior = deps.priorUses ? await deps.priorUses() : await usedAmounts(db, code);
     const pos = position(inst, prior, today);
-    // After the bonus window the balance is the principal left, and one bill takes all of it.
+    // Single use: one bill takes all of it.
     const u = pos.singleUse
       ? { used: r2(Math.min(pos.balance, Math.max(0, Number(used) || 0))), left: 0, closes: true }
       : afterUse(inst, used);
     if (!(u.used > 0)) return null;
     // After the window the bonus has lapsed: everything spent is principal.
-    u.split = pos.singleUse ? { amount: u.used, principal: u.used, bonus: 0 } : splitOfNext(inst, prior, u.used);
+    u.split = !pos.inWindow ? { amount: u.used, principal: u.used, bonus: 0 } : splitOfNext(inst, prior, u.used);
     if (pos.singleUse && Number(used) + 0.5 < pos.balance) {
       log.warn('savings-plan', `${code}: single-use balance Rs${pos.balance} but ${orderName || orderId} took Rs${used}; the rest lapses — check`);
     }
@@ -280,7 +297,7 @@ async function expireBonuses({ today = istDay(Date.now()), dryRun = false, deps 
   for (const inst of data || []) {
     try {
       const prior = await usedAmounts(db, inst.serial_code);
-      const pos = position(inst, prior, today);
+      const pos = position(inst, prior, today);   // the amounts only: single use does not matter here
       if (pos.inWindow || remainingOf(inst) <= pos.balance + 0.5) continue;
       out.push({ code: inst.serial_code, from: remainingOf(inst), to: pos.balance, bonusLapsed: pos.bonusLeft });
       if (dryRun) continue;
@@ -301,5 +318,5 @@ async function expireBonuses({ today = istDay(Date.now()), dryRun = false, deps 
 }
 
 module.exports = { isSavingsCode, remainingOf, usableOn, afterUse, settleUse, makeDiscount, deleteDiscount, USES,
-  BONUS_DAYS, bonusUntil, splitUses, position, usedAmounts, splitOfNext, expireBonuses,
+  BONUS_DAYS, isSingleUsePlan, withUseRule, bonusUntil, splitUses, position, usedAmounts, splitOfNext, expireBonuses,
   STUDDED_HANDLE, studdedCollectionId, studdedBill, studdedBillOnDraft };

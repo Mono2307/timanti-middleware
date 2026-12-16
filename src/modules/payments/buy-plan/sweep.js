@@ -38,7 +38,8 @@ const { voucherDue } = require('./credit');
 const { readDraft, snapshotOf, todayIst, daysBetween, adminDraftUrl, linesKey,
   linesToRestore, withRestored, writeDraftLines, withTags, collectFresh, SYNC_TAG } = require('./draft');
 const { readInstallments } = require('../installments');
-const { isRateLocked } = require('./lock');
+const { isRateLocked, RATE_LOCK_TAG } = require('./lock');
+const { putJson } = require('../../../core/shopify');
 
 const REMIND_DAYS_BEFORE = 3;
 const OVERDUE_AFTER_DAYS = 3;
@@ -74,7 +75,7 @@ function followUp(planId, startedAt = Date.now()) {
   if (t.unref) t.unref();
 }
 
-const withPrice = (plan, date, total, why) => [...(plan.price_changes || []), { date, total: Math.round(total), why }];
+const withPrice = (plan, date, total, why, extra = {}) => [...(plan.price_changes || []), { date, total: Math.round(total), why, ...extra }];
 
 // 3. A product change: finish it once the reprice has written the new price.
 async function finishChange(plan, d, today, { dryRun }) {
@@ -90,8 +91,15 @@ async function finishChange(plan, d, today, { dryRun }) {
 
   const oldTotal = S.currentTotal(plan);
   const newTotal = d.total;
+  // A variant change keeps the rate lock: the reprice took its tag off, so it goes back on.
+  if (pending.rate_kept && !d.tags.some(t => t.toLowerCase() === RATE_LOCK_TAG)) {
+    const tags = [...d.tags, RATE_LOCK_TAG];
+    await putJson(`draft_orders/${d.id}.json`, { draft_order: { id: d.id, tags: tags.join(', ') } });
+    d.tags = tags;
+  }
   const patch = {
-    price_changes: withPrice(plan, today, newTotal, 'product change'),
+    price_changes: withPrice(plan, today, newTotal, pending.kind === 'variant' ? 'variant change' : 'product change',
+      { kind: pending.kind || 'design', lock: pending.rate_kept ? 'rate' : pending.lost_lock ? 'lost' : null, from: pending.from, to: pending.to }),
     change_pending: null, lines_key: linesKey(d.draft.line_items), snapshot: snapshotOf(d),
   };
   // A plan already given its final price stays final, at the new price.
@@ -104,9 +112,9 @@ async function finishChange(plan, d, today, { dryRun }) {
   // value, or to issue a voucher for the difference by hand (credit.js).
   const st = S.planState(plan, d.legs, today);
   const owed = voucherDue(plan, st, d).amount;
-  await notify.sendChanged(plan, d, { oldTotal, newTotal, lostLock: Boolean(pending.lost_lock), credit: owed, today });
+  await notify.sendChanged(plan, d, { oldTotal, newTotal, lostLock: Boolean(pending.lost_lock), rateKept: Boolean(pending.rate_kept), credit: owed, today });
   if (owed > 0) await notify.sendFinalCredit(plan, d, owed, { why: 'change', oldTotal, newTotal }).catch(e => log.error('buy-plan', `credit alert: ${e.message}`));
-  log.info('buy-plan', `${plan.draft_name}: product changed, Rs${oldTotal} → Rs${newTotal}${owed > 0 ? `, paid Rs${owed} over the new price (store prompted)` : ''}`);
+  log.info('buy-plan', `${plan.draft_name}: ${pending.kind || 'product'} changed, Rs${oldTotal} → Rs${newTotal}${owed > 0 ? `, paid Rs${owed} over the new price (store prompted)` : ''}`);
   return null;   // carry on with the rest of the sweep at the new price
 }
 

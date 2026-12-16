@@ -50,10 +50,10 @@ const PLAN_STATUS = {
   redeemed: "Voucher used up", cancelled: "Cancelled",
 };
 const END_NOTE = {
-  full: "The full bonus. The voucher is the money paid plus the bonus.",
-  early: "The early-redemption bonus for the step the plan has reached. Only when the customer has asked to redeem now.",
-  stopped: "The customer is giving up the plan. The voucher is the money paid, with no bonus. This cannot be undone.",
-  terminated: "The plan closed for non-payment. The voucher is the money paid, plus the early-redemption bonus the plan had already reached, if any.",
+  full: "The full bonus. The voucher is the money paid plus the bonus, and can be spent over several purchases.",
+  early: "The early-redemption bonus for the step the plan has reached. Only when the customer has asked to redeem now. The voucher is for one purchase only.",
+  stopped: "The customer is giving up the plan. The voucher is the money paid, with no bonus, for one purchase only. This cannot be undone.",
+  terminated: "The plan closed for non-payment. The voucher is the money paid, plus the early-redemption bonus the plan had already reached, if any. It is for one purchase only.",
 };
 
 async function middleware(path, init = {}) {
@@ -217,6 +217,7 @@ function SavingsPlan() {
                   A payment within 7 days of its due date is on time; later it is late. 2 late payments take a quarter off the bonus, 4 take half.
                   Two late in a row close the plan: the money paid comes back as a voucher{months === 10 ? ", with any early-redemption bonus already reached but not the bonus still to come" : ", without the bonus"}.
                   Paying ahead earns no bonus in advance: the full bonus comes on the maturity date. No cash refunds. The voucher is valid for 1 year,
+                  for several purchases if the plan is completed and for one purchase only if it ends early for any reason,
                   on studded jewellery only (never on a piece with no diamond value: chains, coins, plain gold).
                 </s-text>
                 <s-text-field label="Nominee (optional)" value={nominee} onInput={(e) => setNominee(val(e))} />
@@ -240,8 +241,9 @@ function SavingsPlan() {
 
             {plan.voucherCode ? (
               <s-banner tone="success" heading={`Savings Scheme Voucher ${plan.voucherCode}: ${inr(plan.voucherValue)}`}>
-                Issued{plan.endKind ? ` (${plan.endKind})` : ""}. The customer can use it in parts, online or in store: apply it to one
-                purchase draft at a time, like any voucher. Keep this draft until the voucher is used up.
+                Issued{plan.endKind ? ` (${plan.endKind})` : ""}. {voucher?.singleUse
+                  ? "It is for one purchase only, online or in store: the studded pieces on the bill must come to at least the voucher balance."
+                  : "The customer can use it in parts, online or in store: apply it to one purchase draft at a time, like any voucher."}{" "} Keep this draft until the voucher is used up.
               </s-banner>
             ) : null}
             {voucher ? (

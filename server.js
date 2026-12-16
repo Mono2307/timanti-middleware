@@ -3153,21 +3153,22 @@ async function handleApplyVoucherTag(draft) {
       // Studded jewellery only (founder, 23 Nov 2026): the voucher covers at most the bill's studded pieces.
       let studded;
       try { studded = await savingsRedeem.studdedBillOnDraft(draft); }
-      catch (e) { console.error(`[apply-voucher] ${vchNumber} diamond values:`, e.message); await finishTags([`voucher-invalid: ${vchNumber} could not check the pieces, try again`]); return; }
-      if (!(studded > 0)) { await finishTags([`voucher-invalid: ${vchNumber} is for studded jewellery only, and nothing on this bill has a diamond value`]); return; }
+      catch (e) { console.error(`[apply-voucher] ${vchNumber} diamond values:`, e.message); await finishTags(['voucher-invalid: pieces not read. Retry']); return; }
+      if (!(studded > 0)) { await finishTags(['voucher-invalid: studded pieces only']); return; }
       // The 90-day bonus window (founder, 28 Nov 2026): from day 91 the balance is the principal left
       // and it is single use, so a bill smaller than it is refused rather than losing the rest.
-      let prior;
-      try { prior = await savingsRedeem.usedAmounts(supabase, vchNumber); }
-      catch (e) { console.error(`[apply-voucher] ${vchNumber} uses:`, e.message); await finishTags([`voucher-invalid: ${vchNumber} could not read its balance, try again`]); return; }
-      const ssvPos = savingsRedeem.position(inst, prior, new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10));
+      // A plan that ended before its end pays a single-use voucher from the start (founder, 3 Dec 2026).
+      let prior, ssvInst;
+      try { prior = await savingsRedeem.usedAmounts(supabase, vchNumber); ssvInst = await savingsRedeem.withUseRule(inst); }
+      catch (e) { console.error(`[apply-voucher] ${vchNumber} uses:`, e.message); await finishTags(['voucher-invalid: no balance read. Retry']); return; }
+      const ssvPos = savingsRedeem.position(ssvInst, prior, new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10));
       const billRoom = Math.min(studded, parseFloat(draft.total_price || 0) - otherCredits);
       value = savingsRedeem.usableOn(inst, billRoom, ssvPos);
       if (!(value > 0) && ssvPos.singleUse && ssvPos.balance > 0) {
-        await finishTags([`voucher-invalid: ${vchNumber} single use now, needs a studded bill of Rs${Math.round(ssvPos.balance)}`.slice(0, 40)]); return;
+        await finishTags([`voucher-invalid: studded under Rs${Math.round(ssvPos.balance)}`]); return;
       }
-      if (!(value > 0)) { await finishTags([`voucher-invalid: ${vchNumber} has nothing left, or the bill is already covered`]); return; }
-      const ssvSplit = ssvPos.singleUse ? { principal: value, bonus: 0 } : savingsRedeem.splitOfNext(inst, prior, value);
+      if (!(value > 0)) { await finishTags(['voucher-invalid: nothing left to use']); return; }
+      const ssvSplit = !ssvPos.inWindow ? { principal: value, bonus: 0 } : savingsRedeem.splitOfNext(inst, prior, value);
       ssvMeta = { ssv_principal: Number(ssvSplit.principal).toFixed(2), ssv_bonus: Number(ssvSplit.bonus).toFixed(2) };
       const plan = String(inst.source_order_name || '').match(/^SAVINGS\s+(\S+)/);
       ssvTags.push(`vch-original:savings plan ${plan ? plan[1] : ''}`.trim());

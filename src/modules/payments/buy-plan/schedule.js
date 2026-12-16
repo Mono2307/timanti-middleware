@@ -9,7 +9,7 @@
 //
 //   'gold'   GOLD VALUE FIRST. Installment 1 is the gold value of the pieces (before GST), paid
 //            before the plan starts. That locks the gold rate; the rest, GST included, is spread
-//            over the installments after it.
+//            over the installments after it. A size or gold colour change keeps the rate (change.js).
 //   'equal'  EQUAL INSTALLMENTS. total/n each at today's price, the gold rate NOT locked: 3 days
 //            before the last due date the draft is repriced at that day's rate, and the last
 //            installment is whatever the new price leaves. A gold plan whose product is changed
@@ -71,6 +71,15 @@ function periodOf(date, dates) {
 const floats = (plan) => plan.mode === 'equal';
 const hasFinalPrice = (plan) => plan.final_total !== null && plan.final_total !== undefined && plan.final_total !== '';
 const awaitingFinalPrice = (plan) => floats(plan) && !hasFinalPrice(plan);
+
+// What became of the gold lock: 'none' (an equal plan), 'value' (gold value and rate locked), 'rate' (a
+// variant change: the rate is kept, the gold value lock forfeited), 'lost' (a product change: both gone).
+// gold_value stays on the row when a gold plan becomes an equal one, which is how the last is told apart.
+function lockState(plan) {
+  if (plan.mode !== 'gold') return Number(plan.gold_value) > 0 ? 'lost' : 'none';
+  return (plan.price_changes || []).some(c => c && c.lock === 'rate') ? 'rate' : 'value';
+}
+const LOCK_LABELS = { none: 'Equal', value: 'Gold value lock', rate: 'Gold rate lock (gold value lock forfeited)', lost: 'Equal (gold value lock forfeited)' };
 
 // Every price the plan has had after its start, oldest first: product changes and the final reprice.
 function priceChanges(plan) {
@@ -264,7 +273,7 @@ const reorderOn = (st) => (st && st.dates && st.dates.length ? addMonths(st.date
 
 module.exports = {
   REORDER_MONTHS_BEFORE, reorderOn,
-  statusLabel, snapshotLegs,
+  statusLabel, snapshotLegs, lockState, LOCK_LABELS,
   PLAN_INSTALLMENTS, INSTALLMENT_CHOICES, MIN_PAYMENT, CLOSE_AFTER_DAYS, WARN_DAYS, LAST_CLOSE_AFTER_DAYS, LAST_WARN_DAYS,
   dueDates, countOf, datesOf, periodOf, floats, awaitingFinalPrice, priceChanges, currentTotal,
   planState, scheduleRows, validatePayment, daysBetween, addDays,

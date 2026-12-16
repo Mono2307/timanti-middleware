@@ -283,7 +283,9 @@ const statusTag = (status) => STATUS_TAGS[status] || STATUS_TAGS.active;
 // Every tag this module owns on a draft (the status tags plus the plan tag).
 const isSavingsStatusTag = (t) => Object.values(STATUS_TAGS).includes(String(t || '').trim().toLowerCase());
 
-const isSavingsLine = (li) => !li?.variant_id && String(li?.title || '').trim().toLowerCase() === SAVINGS_LINE_TITLE.toLowerCase();
+// "Savings Plan", "Saving plan", "savings  plan": any case, singular or plural, spaces as typed.
+const SAVINGS_LINE_RE = /^savings?\s+plan$/i;
+const isSavingsLine = (li) => !li?.variant_id && SAVINGS_LINE_RE.test(String(li?.title || '').trim());
 const isSavingsDraftTags = (tags) => (Array.isArray(tags) ? tags : String(tags || '').split(','))
   .some(t => String(t).trim().toLowerCase() === PLAN_TAG);
 

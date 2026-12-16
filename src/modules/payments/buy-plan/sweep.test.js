@@ -52,6 +52,8 @@ fake('./forfeit.js', { forfeitPlan: async (plan, d, st, today, reason) => {
 fake('./voucher.js', { issuePlanVoucher: async ({ value }) => { world.vouchers.push(value); return { code: 'VCH-2', value, validUntil: '2027-11-25' }; } });
 const metafields = require.resolve('../../../core/metafields');
 require.cache[metafields] = { id: metafields, filename: metafields, loaded: true, exports: { updateDraftOrderMetafields: async () => {} } };
+const shopify = require('../../../core/shopify');
+shopify.putJson = async (p, b) => { world.put = { path: p, ...b.draft_order }; };
 const realDraft = require('./draft');
 fake('./draft.js', { ...realDraft, readDraft: async (id) => world.drafts[id] || null,
   writeDraftLines: async (id, lines, o = {}) => {
@@ -346,6 +348,20 @@ const five = D.slice(0, 5).map(d => paid(d, 20000));
     assert.ok(world.sent.includes('changed:120000->150000'));
     assert.strictEqual(world.plans[0].change_pending, null);
     assert.strictEqual(S.currentTotal(world.plans[0]), 150000);
+  });
+
+  await t('a size change on a gold plan: stays a gold plan, the rate lock goes back on, and no final reprice follows', async () => {
+    reset({ mode: 'gold', legs: [paid(START, 50000)], tags: ['buy-plan'],
+      over: { gold_value: 50000, change_pending: { started_at: new Date().toISOString(), old_total: 120000, lost_lock: false, rate_kept: true, kind: 'variant', from: 'Ring — 12', to: 'Ring — 14' } } });
+    world.drafts[100].total = 130000;
+    await runBuyPlanSweep({ now: at('2026-11-01') });
+    const p = world.plans[0];
+    assert.ok(world.sent.includes('changed:120000->130000'));
+    assert.deepStrictEqual([p.mode, p.change_pending, world.put.tags], ['gold', null, 'buy-plan, rate-locked']);
+    assert.deepStrictEqual(p.price_changes[0], { date: '2026-11-01', total: 130000, why: 'variant change', kind: 'variant', lock: 'rate', from: 'Ring — 12', to: 'Ring — 14' });
+    assert.strictEqual(S.lockState(p), 'rate');
+    await runBuyPlanSweep({ now: at('2027-03-22') });
+    assert.deepStrictEqual(world.repriced, []);
   });
 
   await t('cheaper piece than already paid: NO voucher; the store is prompted, and the digest keeps it open', async () => {

@@ -198,7 +198,7 @@ function BuyPlan() {
   });
 
   const changeProduct = () => run(async () => {
-    const body = await post("/api/buy-plan/change-product", { draftId, confirm: true });
+    const body = await post("/api/buy-plan/change-product", { draftId, confirm: true, keepsRate: data?.plan?.change?.keepsRate });
     setChangeAgreed(false);
     setNotice(body.message);
     await load();
@@ -366,6 +366,8 @@ function BuyPlan() {
               {inr(plan.total)} · paid {inr(plan.paid)} · balance {inr(plan.balance)}
               {plan.lockedGoldRate ? ` · gold rate locked at ${plan.lockedGoldRate}` : ""}
             </s-text>
+            {plan.lock === "rate" ? <s-text color="subdued">Gold rate locked; gold value lock forfeited (the size or gold colour was changed).</s-text> : null}
+            {plan.lock === "lost" ? <s-text color="subdued">Gold value lock forfeited: the product was changed.</s-text> : null}
             {plan.awaitingFinalPrice ? (
               <s-text color="subdued">
                 Price held at the starting rate until 3 days before {fmtDate(plan.finalDate)}, when the draft is repriced at that
@@ -376,7 +378,7 @@ function BuyPlan() {
               <s-text color="subdued">Final price: {inr(plan.finalTotal)} (started at {inr(plan.startTotal)}).</s-text>
             ) : null}
             {plan.changePending ? (
-              <s-banner tone="info">Repricing the new pieces at today's gold rate. Reopen in a few minutes to see the new schedule.</s-banner>
+              <s-banner tone="info">Repricing the new pieces. Reopen in a few minutes to see the new schedule.</s-banner>
             ) : null}
             {active && plan.warn ? (
               <s-banner tone="critical" heading={`Closes on ${fmtDate(plan.closeOn)} unless paid`}>
@@ -423,14 +425,18 @@ function BuyPlan() {
               <s-banner tone="warning" heading="The pieces on the draft are not the plan's">
                 <s-stack direction="block" gap="small-200">
                   <s-text>
-                    If the customer is changing product: everything paid carries over and the dates stay. The draft is repriced at
-                    today's gold rate and the balance spread over the installments left.
-                    {plan.mode === "gold" ? " The locked gold rate is given up for good; the last installment is then repriced 3 days before it is due." : ""}
+                    Everything paid carries over and the dates stay.{" "}
+                    {plan.change?.keepsRate
+                      ? "This is a size or gold colour change of the same design, so the gold RATE stays locked at the rate from day 1. The gold VALUE lock ends: the new weight is priced at the locked rate and the difference is spread over the installments left."
+                      : "This is a change of product. The draft is repriced at today's gold rate and the balance spread over the installments left."}
+                    {plan.mode === "gold" && !plan.change?.keepsRate ? " Both the gold value lock and the gold rate lock are given up for good; the last installment is then repriced 3 days before it is due." : ""}
                     {" "}If the change was a mistake, put the original pieces back instead.
                   </s-text>
+                  {plan.change?.error ? <s-banner tone="critical">{plan.change.error}</s-banner> : null}
+                  {plan.change?.from ? <s-text>{`From: ${plan.change.from}. To: ${plan.change.to}.`}{plan.mode === "gold" && plan.change.why ? ` The lock ends because of ${plan.change.why}.` : ""}</s-text> : null}
                   {plan.newPiecesEstimate != null ? (
                     <s-text>
-                      New pieces: about {inr(plan.newPiecesEstimate)} at catalog prices (the exact price is set at today's gold rate).
+                      New pieces: about {inr(plan.newPiecesEstimate)} at catalog prices (the exact price is set at {plan.change?.keepsRate ? "the locked" : "today's"} gold rate).
                       Paid so far: {inr(plan.paid)}.
                     </s-text>
                   ) : null}
@@ -440,8 +446,8 @@ function BuyPlan() {
                       go ahead: nothing is given back automatically, and you can issue a voucher for the difference afterwards.
                     </s-banner>
                   ) : null}
-                  <s-checkbox label="The customer has agreed to the change of product" checked={changeAgreed} onChange={(e) => setChangeAgreed(checked(e))} />
-                  <s-button onClick={changeProduct} loading={busy} disabled={Boolean(busy || !changeAgreed)}>Change product</s-button>
+                  <s-checkbox label={plan.change?.keepsRate ? "The customer has agreed to the new size or gold colour and its price" : "The customer has agreed to the change of product"} checked={changeAgreed} onChange={(e) => setChangeAgreed(checked(e))} />
+                  <s-button onClick={changeProduct} loading={busy} disabled={Boolean(busy || !changeAgreed || plan.change?.error)}>Change product</s-button>
                 </s-stack>
               </s-banner>
             ) : null}

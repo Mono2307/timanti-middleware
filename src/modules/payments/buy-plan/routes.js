@@ -13,8 +13,9 @@
  *                                       less) up to the balance — SMS + the plan email
  *   POST /api/buy-plan/record-payment   a payment taken in store (cash / card / UPI / bank transfer),
  *                                       recorded the same way a GoKwik or Pine payment is
- *   POST /api/buy-plan/change-product   after staff change the pieces on the draft: reprice it at
- *                                       today's rate and re-spread the plan (a gold plan loses its lock)
+ *   POST /api/buy-plan/change-product   after staff change the pieces on the draft: reprice it and
+ *                                       re-spread the plan (change.js: a size or gold colour change
+ *                                       keeps a gold plan's rate; anything else loses the lock)
  *   POST /api/buy-plan/cancel           cancel the plan (cancel.js): the customer opted out (voucher for
  *                                       the money staff confirm was received), or a demo / staff mistake
  *                                       (no voucher; the draft can be given a new plan)
@@ -49,7 +50,8 @@ const S = require('./schedule');
 const store = require('./store');
 const notify = require('./notify');
 const final = require('./final');
-const { createPlanLink, readPayToken, customPayUrl } = require('./links');
+const { createPlanLink, cancelOpenLinks, readPayToken, customPayUrl } = require('./links');
+const { changeOf } = require('./change');
 const { runBuyPlanSweep, followUp } = require('./sweep');
 const { restoreDeletedPlanDraft } = require('./restore');
 const { cancelPlan, isMistake } = require('./cancel');
@@ -110,7 +112,11 @@ async function view(d, plan) {
         // The changed pieces at their catalog prices — a guide before Change product is pressed.
         newPiecesEstimate: piecesChanged ? Math.round(parseFloat(d.draft.total_price) || 0) : null,
         closedReason: plan.closed_reason || null, closedAt: plan.closed_at || null, changePending: Boolean(plan.change_pending),
-        piecesChanged,
+        piecesChanged, lock: S.lockState(plan),
+        // What pressing Change product would do to the gold lock: { kind, keepsRate, from, to } | { error }.
+        change: piecesChanged && plan.status === 'active' && !plan.change_pending
+          ? await changeOf(plan, d).then(({ kind, keepsRate, why, from, to }) => ({ kind, keepsRate, why, from, to }), e => ({ error: e.message }))
+          : null,
       },
       rows: st.rows,
       payments: records,
@@ -258,7 +264,7 @@ async function sendGoldLink(req, res) {
     const link = await createPlanLink({
       draft_order_id: d.id, draft_name: d.draft.name, total: d.total,
       customer_phone: d.customer.phone, customer_name: d.customer.name, customer_email: d.customer.email,
-    }, amount);
+    }, amount, { reuse: true });   // pressed twice, the link the customer already has stays alive (D386)
     await notify.sendGoldLink(d, link, gv);
     log.info('buy-plan', `${d.draft.name}: gold value link for Rs${amount}`);
     return res.json({ ok: true, amount, phone: d.customer.phone, url: link.shortUrl });
@@ -289,6 +295,8 @@ function recordPaymentHandler(ctx) {
         id: `buy-plan-${plan ? plan.id : 'pre-' + d.id}-${Date.now()}`, shopify_draft_id: d.id, draft_order_name: d.draft.name,
         customer_name: plan?.customer_name || d.customer?.name, is_partial: true, amount_paisa: check.amount * 100, payment_mode: mode,
       }, { paymentSource: 'buy-plan', paymentModeOverride: mode });
+      // The gold value taken at the counter: the gold value link in the customer's inbox must not take it twice (D386).
+      if (!plan) await cancelOpenLinks(d.id).catch(e => log.error('buy-plan', `${d.draft.name}: cancel links: ${e.message}`));
       sheet.pushSoon();
       log.info('buy-plan', `${d.draft.name}: Rs${check.amount} ${mode} recorded in store by ${req.staff?.sub || 'staff'}${plan ? '' : ' (before the plan started)'}`);
       const after = await mustReadDraft(d.id);
@@ -297,10 +305,12 @@ function recordPaymentHandler(ctx) {
   };
 }
 
-// Staff have changed the pieces on the draft. Reprice it at today's gold rate (the lock steps aside
-// for this one reprice) and, once that has run, re-spread the plan over the installments left
-// (sweep.js finishChange, 5 minutes later). Everything paid carries over; the dates stay. A gold plan
-// gives up its locked rate for good and floats like an equal plan (founder, 2026-10-30).
+// Staff have changed the pieces on the draft. Reprice it (the lock steps aside for this one reprice): at
+// the locked gold rate when only the size or gold colour changed on a gold plan, else at today's
+// (change.js). And, once that has run, re-spread the plan over the installments left
+// (sweep.js finishChange, 5 minutes later). Everything paid carries over; the dates stay. A gold
+// plan whose product changes gives up its locked rate for good and floats like an equal plan (founder,
+// 2026-10-30); one whose variant changes keeps the rate and gives up the gold value lock (3 Dec 2026).
 async function changeProduct(req, res) {
   try {
     const d = await mustReadDraft(req.body?.draftId);
@@ -313,14 +323,21 @@ async function changeProduct(req, res) {
     }
     if (req.body?.confirm !== true) return res.status(400).json({ ok: false, error: 'Confirm the change first' });
 
-    const lostLock = plan.mode === 'gold';
-    const rates = await final.startReprice(plan, d, CHANGE_REPRICE_TAG);
-    const pending = { started_at: new Date().toISOString(), old_total: S.currentTotal(plan), lost_lock: lostLock, by: req.staff?.sub || null };
-    await store.updatePlan(plan.id, { mode: 'equal', change_pending: pending });
+    const change = await changeOf(plan, d);
+    const keepsRate = change.keepsRate;
+    // The screen showed staff (and they told the customer) one of the two: if it is no longer that one, stop.
+    if (req.body?.keepsRate !== undefined && Boolean(req.body.keepsRate) !== keepsRate) {
+      return res.status(409).json({ ok: false, error: 'The pieces on the draft have changed since this screen opened. Reopen it and check the change again.' });
+    }
+    const lostLock = plan.mode === 'gold' && !keepsRate;
+    const rates = await final.startReprice(plan, d, CHANGE_REPRICE_TAG, { locked: keepsRate ? change.rates : null });
+    const pending = { started_at: new Date().toISOString(), old_total: S.currentTotal(plan), lost_lock: lostLock, rate_kept: keepsRate,
+      kind: change.kind, from: change.from, to: change.to, by: req.staff?.sub || null };
+    await store.updatePlan(plan.id, { mode: keepsRate ? 'gold' : 'equal', change_pending: pending });
     followUp(plan.id);
     sheet.pushSoon();
-    log.info('buy-plan', `${d.draft.name}: product change started${lostLock ? ' (gold lock given up)' : ''}, ${rates.length} piece(s) at today's rate`);
-    return res.json({ ok: true, lostLock, message: 'Repricing the new pieces at today\'s gold rate. The new schedule usually appears here within a minute (reopen to see it), and the customer is emailed.' });
+    log.info('buy-plan', `${d.draft.name}: ${change.kind} change started${lostLock ? ' (gold lock given up)' : ''}, ${rates.length} piece(s) at ${keepsRate ? 'the locked' : "today's"} rate`);
+    return res.json({ ok: true, lostLock, keepsRate, message: `Repricing the pieces at ${keepsRate ? 'the gold rate locked on day 1' : 'today\'s gold rate'}. The new schedule usually appears here within a minute (reopen to see it), and the customer is emailed.` });
   } catch (e) { return fail(res, e, 'change-product'); }
 }
 

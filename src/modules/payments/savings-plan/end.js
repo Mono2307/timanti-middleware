@@ -24,6 +24,8 @@ const { tagsFor, writeTags, outcomeMetafields, writeMetafields } = require('./dr
 
 const refuse = (message, status = 400) => Object.assign(new Error(message), { status });
 const CLAIM = 'ISSUING';
+// Only a plan seen through to the end pays a voucher that can be spent in parts (redeem.js).
+const ONE_PURCHASE = ' — for one purchase only';
 
 async function terminatePlan(plan, d, st, today, reason) {
   await store.updatePlan(plan.id, { status: 'terminated', end_kind: 'terminated', closed_at: new Date().toISOString(), closed_reason: reason, late_count: st.lateCount });
@@ -42,7 +44,7 @@ async function terminatePlan(plan, d, st, today, reason) {
       + (due.bonus > 0
         ? `The voucher is the money paid plus the ${due.pct}% bonus the plan had already earned (${rs(due.bonus)}). `
         : 'The voucher is the money paid, with no bonus. ')
-      + 'Do not delete the draft.',
+      + 'It is for one purchase only, within 1 year. Do not delete the draft.',
     facts: [{ label: 'Paid', value: rs(st.paid) }, ...(due.bonus > 0 ? [{ label: 'Bonus kept', value: rs(due.bonus) }] : []), { label: 'Voucher due', value: rs(due.value) }],
   }).catch(e => log.error('savings-plan', `${plan.draft_name}: store email: ${e.message}`));
   await store.markSent(plan.id, st.n, 'staff', 'terminated');
@@ -54,7 +56,7 @@ function choices(plan, st) {
   if (plan.voucher_code && plan.voucher_code !== CLAIM) return [];
   if (plan.status === 'terminated') {
     const p = R.payoutFor(plan, st, 'terminated');
-    return [{ how: 'terminated', ...p, label: p.bonus > 0 ? `Issue the voucher (with the ${p.pct}% bonus already earned)` : 'Issue the voucher (no bonus)' }];
+    return [{ how: 'terminated', ...p, label: (p.bonus > 0 ? `Issue the voucher (with the ${p.pct}% bonus already earned)` : 'Issue the voucher (no bonus)') + ONE_PURCHASE }];
   }
   if (plan.status !== 'active') return [];
   const out = [];
@@ -68,7 +70,7 @@ function choices(plan, st) {
     // On an early-redemption step, stopping pays exactly what redeeming early does: show only Redeem early.
     if (how === 'stopped' && out.some(c => c.how === 'early')) continue;
     const p = R.payoutFor(plan, st, how);
-    if (p.ok) out.push({ how, ...p, label });
+    if (p.ok) out.push({ how, ...p, label: how === 'full' ? label : label + ONE_PURCHASE });
   }
   return out;
 }
@@ -91,7 +93,7 @@ async function issueVoucher(plan, d, st, { how, today, by = null }) {
 
   let voucher;
   try {
-    voucher = await issueSavingsVoucher({ plan, d, paid: p.paid, bonus: p.bonus, today });
+    voucher = await issueSavingsVoucher({ plan, d, paid: p.paid, bonus: p.bonus, today, how });
   } catch (e) {
     await store.updatePlan(plan.id, { voucher_code: null }).catch(() => {});
     throw e;

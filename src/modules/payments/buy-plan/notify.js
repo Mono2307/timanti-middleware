@@ -159,7 +159,7 @@ async function sendReorder(plan, d, { lastDue, reorderOn }) {
         + 'If the new piece weighs more, the price does not change. If it weighs less, change the product on the plan: the difference goes back to the customer.',
       adminUrl: d ? adminDraftUrl(d.id) : adminDraftUrl(plan.draft_order_id),
       facts: [{ label: 'Customer', value: `${plan.customer_name || '—'} ${plan.customer_phone || ''}` },
-        { label: 'Plan', value: plan.mode === 'gold' ? 'Gold value lock' : 'Equal installments' },
+        { label: 'Plan', value: S.lockState(plan) === 'none' ? 'Equal installments' : S.LOCK_LABELS[S.lockState(plan)] },
         ...(pieces.length ? [{ label: 'Pieces', value: pieces.join(', ') }] : []),
         { label: 'Off display from', value: T.planDate(reorderOn) }],
     }),
@@ -271,13 +271,13 @@ async function sendCancelled(plan, d, { kind, paid, voucher, voucherError, reaso
 }
 
 // The piece on the plan was changed.
-async function sendChanged(plan, d, { oldTotal, newTotal, lostLock, credit, today }) {
+async function sendChanged(plan, d, { oldTotal, newTotal, lostLock, rateKept, credit, today }) {
   const st = stateOf(plan, d, today);
   await sendEmail({
     to: plan.customer_email,
     subject: `Your buy plan has been updated (${plan.draft_name})`,
     html: T.buildBuyPlanChangedHtml({
-      ...base(plan, st), oldTotal, newTotal, lostLock, credit,
+      ...base(plan, st), oldTotal, newTotal, lostLock, rateKept, credit,
       customPayUrl: customPayUrl(plan.id),
     }),
   });

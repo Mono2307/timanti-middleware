@@ -49,6 +49,15 @@ function head() {
     body, p, td, span, li { font-family: 'Helvetica Neue', Arial, sans-serif; margin: 0; padding: 0; }
     h2, h3 { font-family: 'Helvetica Neue', Arial, sans-serif; margin: 0; }
     a { text-decoration: none; }
+    /* Phones: the sections and the shared footer (Need help / reviews / promises) lost too much
+       width to their side padding, so the buttons and the phone number wrapped. Desktop is unchanged. */
+    @media only screen and (max-width: 480px) {
+      .tm-fpad { padding: 16px 12px !important; }
+      .tm-fin { padding: 18px 10px !important; }
+      .tm-col { padding: 0 8px !important; }
+      .tm-stack { display: block !important; width: 100% !important; padding: 0 0 8px !important; }
+      .tm-stack > table { margin: 0 auto !important; }
+    }
   </style>
 </head>
 <body style="background:#d8d8d8; margin:0; padding:20px 0;">
@@ -114,7 +123,7 @@ function timeline(innerHtml) {
 function section(innerHtml) {
   return `
       <table width="100%" cellpadding="0" cellspacing="0" border="0">
-        <tr><td style="border-top:8px solid #f5f5f5; padding:20px 40px;">${innerHtml}</td></tr>
+        <tr><td class="tm-fpad" style="border-top:8px solid #f5f5f5; padding:20px 40px;">${innerHtml}</td></tr>
       </table>`;
 }
 
@@ -192,18 +201,18 @@ function standardFooter() {
   return `
       <!-- Need help -->
       <table width="100%" cellpadding="0" cellspacing="0" border="0">
-        <tr><td style="border-top:8px solid #f5f5f5; padding:20px 40px;">
+        <tr><td class="tm-fpad" style="border-top:8px solid #f5f5f5; padding:20px 40px;">
           <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #e6d8cc; border-radius:8px;">
-            <tr><td align="center" style="padding:20px;">
+            <tr><td class="tm-fin" align="center" style="padding:20px;">
               <h3 style="font-size:16px; font-weight:500; color:#111111; margin:0 0 8px;">Need help?</h3>
               <p style="font-size:14px; color:#666666; margin:0 auto 16px; max-width:460px; line-height:1.6;">For any help with your order, please call or WhatsApp us on the number below, or reply to this email with your query and our customer team will get back to you.</p>
               <table align="center" cellpadding="0" cellspacing="0" border="0"><tr>
-                <td align="center" valign="top" style="padding:0 18px;">
+                <td class="tm-col" align="center" valign="top" style="padding:0 18px; white-space:nowrap;">
                   <img src="https://cdn.simpleicons.org/whatsapp/25D366" width="26" height="26" alt="" style="display:block; margin:0 auto 6px;">
                   <strong style="color:#000000; font-size:13px;">Call / WhatsApp</strong><br>
                   <a href="tel:${SUPPORT_PHONE.replace(/\s/g, '')}" style="color:#fc7d27; font-weight:600; text-decoration:underline; font-size:13px;">${SUPPORT_PHONE}</a>
                 </td>
-                <td align="center" valign="top" style="padding:0 18px;">
+                <td class="tm-col" align="center" valign="top" style="padding:0 18px; white-space:nowrap;">
                   <img src="https://api.iconify.design/mdi/email-outline.svg?color=%23333333" width="26" height="26" alt="" style="display:block; margin:0 auto 6px;">
                   <strong style="color:#000000; font-size:13px;">Email us</strong><br>
                   <a href="mailto:${SUPPORT_EMAIL}" style="color:#fc7d27; font-weight:600; text-decoration:underline; font-size:13px;">${SUPPORT_EMAIL}</a>
@@ -216,20 +225,20 @@ function standardFooter() {
 
       <!-- Social -->
       <table width="100%" cellpadding="0" cellspacing="0" border="0">
-        <tr><td style="border-top:8px solid #f5f5f5; padding:20px 40px;">
+        <tr><td class="tm-fpad" style="border-top:8px solid #f5f5f5; padding:20px 40px;">
           <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f6f6f6; border-radius:8px;">
-            <tr><td align="center" style="padding:20px;">
+            <tr><td class="tm-fin" align="center" style="padding:20px;">
               <h3 style="font-size:16px; font-weight:600; color:#000000; margin:0 0 10px;">We hope you loved the experience so far!</h3>
               <p style="font-size:13px; color:#444444; margin:0 auto 16px; max-width:440px; line-height:1.6;">Please follow us on Instagram and leave us a review on Google. It would mean the world to us.</p>
               <table align="center" cellpadding="0" cellspacing="0" border="0"><tr>
-                <td style="padding:0 5px;">
+                <td class="tm-stack" align="center" style="padding:0 5px;">
                   <table cellpadding="0" cellspacing="0" border="0" style="background:#ffffff; border:1.5px solid #000000; border-radius:6px;"><tr>
-                    <td style="padding:9px 14px;"><a href="https://instagram.com/timanti.official" target="_blank" style="color:#000000; font-size:13px; font-weight:600;"><img src="https://cdn.simpleicons.org/instagram/E4405F" width="14" height="14" alt="" style="vertical-align:middle;">&nbsp;Follow @timanti.official</a></td>
+                    <td style="padding:9px 14px; white-space:nowrap;"><a href="https://instagram.com/timanti.official" target="_blank" style="color:#000000; font-size:13px; font-weight:600;"><img src="https://cdn.simpleicons.org/instagram/E4405F" width="14" height="14" alt="" style="vertical-align:middle;">&nbsp;Follow @timanti.official</a></td>
                   </tr></table>
                 </td>
-                <td style="padding:0 5px;">
+                <td class="tm-stack" align="center" style="padding:0 5px;">
                   <table cellpadding="0" cellspacing="0" border="0" style="background:#ffffff; border:1.5px solid #000000; border-radius:6px;"><tr>
-                    <td style="padding:9px 14px;"><a href="${STORE_MAP_URL}" target="_blank" style="color:#000000; font-size:13px; font-weight:600;"><img src="https://api.iconify.design/logos/google-icon.svg" width="14" height="14" alt="" style="vertical-align:middle;">&nbsp;Review us on Google</a></td>
+                    <td style="padding:9px 14px; white-space:nowrap;"><a href="${STORE_MAP_URL}" target="_blank" style="color:#000000; font-size:13px; font-weight:600;"><img src="https://api.iconify.design/logos/google-icon.svg" width="14" height="14" alt="" style="vertical-align:middle;">&nbsp;Review us on Google</a></td>
                   </tr></table>
                 </td>
               </tr></table>
@@ -248,7 +257,7 @@ function standardFooter() {
 
       <!-- Promises -->
       <table width="100%" cellpadding="0" cellspacing="0" border="0">
-        <tr><td style="border-top:8px solid #f5f5f5; padding:20px 40px;">
+        <tr><td class="tm-fpad" style="border-top:8px solid #f5f5f5; padding:20px 40px;">
           <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F6F6F6; border-radius:8px;">
             <tr><td align="center" style="padding:18px;">
               <table align="center" cellpadding="0" cellspacing="0" border="0"><tr>${promises}</tr></table>
@@ -837,13 +846,14 @@ const PLAN_CLOSING = [
   'If the plan is not paid off 30 days after the last installment, it closes.',
   'When a plan closes, everything you have paid comes back to you as a voucher valid for a year.',
 ];
-const termsList = (items) => `<p style="margin:0 0 6px; font-weight:bold; color:#666666;">Terms of your plan</p>`
+const termsList = (items, title = 'Terms of your plan') => `<p style="margin:0 0 6px; font-weight:bold; color:#666666;">${title}</p>`
   + `<ul style="margin:0; padding-left:18px; text-align:left;">${items.map(t => `<li style="margin:0 0 4px;">${t}</li>`).join('')}</ul>`;
 const rulesFor = (mode) => termsList(mode === 'equal'
   ? ['Your installments are at the price on the day the plan started.',
      'Your last installment is worked out 3 days before it is due, at that day\'s gold rate, so it may be a little more or less.',
      ...PLAN_PAYING, ...PLAN_CLOSING]
-  : ['Your gold rate was locked when you paid the gold value and will not change.', ...PLAN_PAYING, ...PLAN_CLOSING]);
+  : ['Your gold rate was locked when you paid the gold value and will not change.',
+     'You can change the size or gold colour and keep your gold rate: the price then moves with the weight of gold. Changing to a different piece ends the lock.', ...PLAN_PAYING, ...PLAN_CLOSING]);
 
 function planBody({ heading, ref, body, payUrl, amount, customPayUrl, rows, paid, balance, timelineText, mode }) {
   return head()
@@ -1080,16 +1090,17 @@ function buildBuyPlanCancelledStaffHtml({ draftName, adminUrl, customerName, pho
 }
 
 // Customer: the piece on the plan was changed.
-function buildBuyPlanChangedHtml({ customerName, draftName, oldTotal, newTotal, lostLock, credit, customPayUrl, rows, paid, balance }) {
+function buildBuyPlanChangedHtml({ customerName, draftName, oldTotal, newTotal, lostLock, rateKept, credit, customPayUrl, rows, paid, balance }) {
   const who = customerName ? esc(customerName) + ', your' : 'Your';
-  const lock = lostLock ? ' Because the piece changed, the gold rate is no longer locked: your last installment is worked out 3 days before it is due, at that day\'s gold rate.' : '';
+  const lock = lostLock ? ' Because the piece changed, the gold rate is no longer locked: your last installment is worked out 3 days before it is due, at that day\'s gold rate.'
+    : rateKept ? ' Your gold rate per gram stays locked at the rate from the day your plan started. Only the weight of gold has changed, so the price has moved with it.' : '';
   const tail = credit > 0
     ? ` You have already paid the full price, and <strong>${money(credit)}</strong> more. Our store team will be in touch about it.`
     : ` Everything you have paid counts towards it, and the balance of <strong>${money(balance)}</strong> is spread over the installments left.`;
   return planBody({
     ref: `Buy Plan — ${draftName}`,
     heading: 'Your buy plan has been updated',
-    body: `${who} buy plan is now for a different piece, at <strong>${money(newTotal)}</strong> (it was ${money(oldTotal)}).${tail}${lock}`,
+    body: `${who} buy plan is now for ${rateKept ? 'the new size or gold colour' : 'a different piece'}, at <strong>${money(newTotal)}</strong> (it was ${money(oldTotal)}).${tail}${lock}`,
     customPayUrl: balance > 0 ? customPayUrl : null, rows, paid, balance, mode: lostLock ? 'equal' : undefined,
   });
 }
@@ -1218,13 +1229,13 @@ function savingsScheduleTable(rows) {
 }
 
 // Customer: every savings-plan email. terms: bullet strings (shown in the grey box), or omitted.
-function buildSavingsPlanHtml({ draftName, heading, body, payUrl, amount, rows, paid, terms, whatsappUrl, whatsappLabel }) {
+function buildSavingsPlanHtml({ draftName, heading, body, payUrl, amount, rows, paid, terms, termsTitle, whatsappUrl, whatsappLabel }) {
   return head()
     + contentBlock({
         ref: `Savings Plan — ${draftName}`, heading, body,
         buttonsHtml: payUrl ? button(`Pay ${money(amount)}`, payUrl) : '',
         storeLinkHtml: whatsappUrl ? storeLink(whatsappLabel || 'Message us on WhatsApp', whatsappUrl) : '',
-        timelineHtml: terms && terms.length ? timeline(termsList(terms)) : '',
+        timelineHtml: terms && terms.length ? timeline(termsList(terms, termsTitle)) : '',
       })
     + (rows && rows.length ? section(h3('Your plan') + savingsScheduleTable(rows)
         + summary([{ label: 'Saved so far', value: money(paid), total: true }])) : '')

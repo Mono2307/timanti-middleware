@@ -41,6 +41,9 @@ t('instalment from the line: total ÷ months, only when it divides', () => {
 t('the Savings Plan line is a custom line titled "Savings Plan"', () => {
   assert.ok(R.isSavingsLine({ title: 'Savings Plan', price: '20000.00' }));
   assert.ok(R.isSavingsLine({ title: ' savings plan ' }));
+  assert.ok(R.isSavingsLine({ title: 'Saving Plan' }));
+  assert.ok(R.isSavingsLine({ title: 'saving  plan' }));
+  assert.ok(!R.isSavingsLine({ title: 'Savings Plans' }));
   assert.ok(!R.isSavingsLine({ title: 'Savings Plan', variant_id: 123 }));
   assert.ok(!R.isSavingsLine({ title: 'CAD Advance' }));
 });
