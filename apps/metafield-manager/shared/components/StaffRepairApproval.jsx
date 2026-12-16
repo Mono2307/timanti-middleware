@@ -84,7 +84,8 @@ export default function StaffRepairApproval({ draftId, tags, onApproved }) {
             <s-checkbox
               label="I told the customer the estimate and they clearly approved it"
               checked={confirmed}
-              onChange={(e) => setConfirmed(Boolean(e?.currentTarget?.checked ?? e?.target?.checked))}
+              // onInput: s-checkbox fires change only once it loses focus.
+              onInput={(e) => setConfirmed(Boolean(e?.currentTarget?.checked ?? e?.target?.checked))}
             />
             <s-text tone="subdued">The customer is emailed that the charges are confirmed. Payment is collected at the store.</s-text>
             {error ? <s-banner tone="critical">{error}</s-banner> : null}

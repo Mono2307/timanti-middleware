@@ -1,0 +1,425 @@
+<style>
+  @page { size: A4; margin: 0.5cm; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  @media print {
+    body { padding: 5px !important; margin: 0; }
+    .container { page-break-inside: avoid !important; }
+    a { display: none !important; visibility: hidden !important; }
+  }
+  body { font-family: Arial, sans-serif; font-size: 9px; line-height: 1.35; padding: 10px; }
+  .container { max-width: 800px; margin: 0 auto; border: 2px solid #000; padding: 0; }
+  .header-text { text-align: right; padding: 4px 10px; font-size: 7.5px; font-style: italic; border-bottom: 1px solid #000; }
+  .title-header { text-align: center; padding: 8px 14px; border-bottom: 2px solid #000; min-height: 65px; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+  .logo { max-width: 130px; height: auto; margin-bottom: 3px; }
+  .title-center h1 { font-size: 16px; font-weight: bold; margin: 0; }
+  .company-invoice-grid { display: grid; grid-template-columns: 1.5fr 1fr; border-bottom: 2px solid #000; }
+  .company-section { padding: 7px 10px; border-right: 2px solid #000; font-size: 7.5px; line-height: 1.4; }
+  .company-section strong { font-size: 8.5px; }
+  .invoice-details-grid { display: grid; grid-template-rows: auto; }
+  .invoice-detail-row { display: grid; grid-template-columns: 1fr 1fr 1fr; border-bottom: 1px solid #000; }
+  .invoice-detail-row:last-child { border-bottom: none; }
+  .invoice-detail-cell { padding: 5px 8px; font-size: 7.5px; border-right: 1px solid #000; }
+  .invoice-detail-cell:last-child { border-right: none; }
+  .invoice-detail-cell strong { display: block; font-size: 7.5px; font-weight: bold; margin-bottom: 1px; }
+  .addresses-section { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 2px solid #000; }
+  .address-block { padding: 7px 10px; font-size: 7.5px; line-height: 1.4; }
+  .address-block:first-child { border-right: 2px solid #000; }
+  .address-block strong { display: block; margin-bottom: 2px; font-size: 7.5px; }
+  .address-field { margin-bottom: 3px; }
+  .dispatch-block { padding: 5px 10px; font-size: 7px; border-bottom: 1px solid #ccc; background: #fafafa; }
+  table { width: 100%; border-collapse: collapse; }
+  .items-table { font-size: 7.5px; }
+  .items-table th { background-color: #f0f0f0; padding: 5px 4px; text-align: left; font-weight: bold; border: 1px solid #000; font-size: 7.5px; line-height: 1.2; }
+  .items-table td { padding: 5px 4px; border: 1px solid #000; vertical-align: top; }
+  .items-table .text-right { text-align: right; }
+  .items-table .text-center { text-align: center; }
+  .totals-row td { font-weight: normal; padding: 4px 5px; font-size: 7.5px; }
+  .total-row td { font-weight: bold; font-size: 9px; background: #f9f9f9; }
+  .amount-words { padding: 5px 10px; font-size: 7.5px; font-weight: bold; border-top: 2px solid #000; display: flex; justify-content: space-between; }
+  .footer-section { display: grid; grid-template-columns: 1fr 1fr; border-top: 2px solid #000; font-size: 7px; line-height: 1.35; }
+  .footer-left { padding: 8px 10px; border-right: 2px solid #000; }
+  .footer-right { padding: 8px 10px; }
+  .footer-left h3, .footer-right h3 { font-size: 7.5px; margin-bottom: 3px; font-weight: bold; }
+  .footer-left p, .footer-right p { margin-bottom: 2px; }
+  .received-section { display: grid; grid-template-columns: 1fr 1fr; border-top: 2px solid #000; min-height: 70px; }
+  .received-block { padding: 8px 10px; font-size: 7.5px; }
+  .received-block:first-child { border-right: 2px solid #000; }
+  .received-block strong { display: block; margin-bottom: 8px; }
+</style>
+
+{% comment %}── Address lookup ──{% endcomment %}
+{% assign from_code = order.metafields.custom.state_code | default: "MH-HQ" %}
+{% assign to_code   = order.metafields.custom.delivery_code | default: "KA-HSR" %}
+
+{% if from_code == "MH-HQ" %}
+  {% assign from_entity   = "AURACARAT PRIVATE LIMITED" %}
+  {% assign from_addr     = "C207 Crystal Plaza, New Link Road, Andheri (W), Mumbai – 400053, Maharashtra" %}
+  {% assign from_dispatch = "408, 1 Aerocity, Safed Pul, Saki Naka, Mumbai – 400072, Maharashtra" %}
+  {% assign from_gstin    = "27ABBCA3309B1ZB" %}
+  {% assign from_state    = "27 – Maharashtra" %}
+  {% assign from_email    = "Shweta@timanti.in" %}
+  {% assign from_phone    = "+91-9820059416" %}
+{% elsif from_code == "KA-HSR" %}
+  {% assign from_entity   = "AURACARAT PRIVATE LIMITED (Karnataka)" %}
+  {% assign from_addr     = "No.2634, Opp. Gnan Srishti School, Haralukunte Village, Begur Hobli, 17th Main, HSR Layout 2nd Sector, Bengaluru – 560102, Karnataka" %}
+  {% assign from_dispatch = from_addr %}
+  {% assign from_gstin    = "29ABBCA3309B1Z7" %}
+  {% assign from_state    = "29 – Karnataka" %}
+  {% assign from_email    = "hsrstore@timanti.in" %}
+  {% assign from_phone    = "+91-9740465031" %}
+{% endif %}
+
+{% if to_code == "KA-HSR" %}
+  {% assign to_entity  = "AURACARAT PRIVATE LIMITED (Karnataka)" %}
+  {% assign to_addr    = "No.2634, Opp. Gnan Srishti School, Haralukunte Village, Begur Hobli, 17th Main, HSR Layout 2nd Sector, Bengaluru – 560102" %}
+  {% assign to_gstin   = "29ABBCA3309B1Z7" %}
+  {% assign to_state   = "29 – Karnataka" %}
+  {% assign to_email   = "hsrstore@timanti.in" %}
+  {% assign to_phone   = "+91-9740465031" %}
+{% elsif to_code == "MH-HQ" %}
+  {% assign to_entity  = "AURACARAT PRIVATE LIMITED" %}
+  {% assign to_addr    = "C207 Crystal Plaza, New Link Road, Andheri (W), Mumbai – 400053, Maharashtra" %}
+  {% assign to_gstin   = "27ABBCA3309B1ZB" %}
+  {% assign to_state   = "27 – Maharashtra" %}
+  {% assign to_email   = "Shweta@timanti.in" %}
+  {% assign to_phone   = "+91-9820059416" %}
+{% endif %}
+
+{% comment %}── Tax type (IGST if cross-state) ──{% endcomment %}
+{% assign from_prefix = from_code | split: "-" | first %}
+{% assign to_prefix   = to_code   | split: "-" | first %}
+{% assign is_same_state = false %}
+{% if from_prefix == to_prefix %}{% assign is_same_state = true %}{% endif %}
+
+{% comment %}── Invoice / order reference ──{% endcomment %}
+{% assign inv_num = order.metafields.custom.serial_code %}{% if inv_num == blank %}{% assign inv_num = order.metafields.custom.serial_display %}{% endif %}{% if inv_num == blank %}{% assign inv_num = order.name %}{% endif %}
+{% assign order_ref = order.metafields.custom.serial_no %}{% if order_ref == blank %}{% assign order_ref = order.name %}{% endif %}
+{% assign inv_date  = order.created_at | date: "%d-%m-%Y" %}
+{% if order.metafields.custom.invoice_date != blank %}{% assign inv_date = order.metafields.custom.invoice_date %}{% endif %}
+
+{% comment %}
+═══════════════════════════════════════════════════════
+AGGREGATION — group line items by karat × stone_type
+Buckets per karat:
+  A = plain gold       (no diamond, no gemstone)
+  B = diamond in gold
+  C = gemstone in gold
+  D = diamond + gemstone
+
+Weight reading:
+  _gross_wt / _net_wt / _diamond_cts properties = total for line item (all units)
+  variant/product metafields = per piece → multiply by quantity
+Value reading:
+  Gross Value property (GST-incl before disc) → fallback to final_line_price + Discount Applied
+Component values (for rate/ct calculation):
+  "Diamond" property (from _jewel_code expansion)
+═══════════════════════════════════════════════════════
+{% endcomment %}
+{% assign all_karats    = "9,14,18,22,24" | split: "," %}
+{% assign sno           = 0 %}
+{% assign grand_value   = 0 %}
+{% assign grand_disc    = 0 %}
+{% assign grand_qty     = 0 %}
+{% assign grand_gross_g = 0 %}
+
+<div class="container">
+  <div class="header-text">Original Copy — Inter-Store Tax Invoice</div>
+
+  <div class="title-header">
+    <img src="https://cdn.shopify.com/s/files/1/0775/8322/0993/files/Timanti_Logo_Black.jpg?v=1766506323" alt="Timanti Logo" class="logo">
+    <div class="title-center"><h1>Tax Invoice - B2B</h1></div>
+  </div>
+
+  <div class="company-invoice-grid">
+    <div class="company-section">
+      <strong>{{ from_entity }}</strong><br>
+      <strong>Address:</strong> {{ from_addr }}<br>
+      <strong>Tel:</strong> {{ from_phone }} &nbsp;|&nbsp; <strong>Email:</strong> {{ from_email }} &nbsp;|&nbsp; <strong>Website:</strong> www.timanti.in<br>
+      <strong>GSTIN</strong> – {{ from_gstin }} &nbsp;|&nbsp; <strong>PAN</strong> – ABBCA3309B<br>
+      <strong>Udyam Regn:</strong> UDYAM-MH-19-0360984
+    </div>
+    <div class="invoice-details-grid">
+      <div class="invoice-detail-row">
+        <div class="invoice-detail-cell"><strong>Invoice Number</strong>{{ inv_num }}</div>
+        <div class="invoice-detail-cell"><strong>Order Number</strong>{{ order_ref }}</div>
+        <div class="invoice-detail-cell"><strong>Invoice Date</strong>{{ inv_date }}</div>
+      </div>
+      <div class="invoice-detail-row">
+        <div class="invoice-detail-cell"><strong>Place of Supply</strong>{{ from_state }}</div>
+        <div class="invoice-detail-cell"><strong>Supply Type</strong>B2B</div>
+        <div class="invoice-detail-cell"><strong>Due Date</strong>{{ inv_date }}</div>
+      </div>
+      <div class="invoice-detail-row">
+        <div class="invoice-detail-cell"><strong>Reverse Charge</strong>No</div>
+        <div class="invoice-detail-cell"><strong>Items</strong>{{ order.line_items | size }} piece(s)</div>
+        <div class="invoice-detail-cell"><strong>Currency</strong>INR</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="addresses-section">
+    <div class="address-block">
+      <strong>Billing Details:</strong>
+      <div class="address-field"><strong>Customer Name:</strong> {{ to_entity }}</div>
+      <div class="address-field"><strong>Address:</strong> {{ to_addr }}</div>
+      <div class="address-field"><strong>Mobile:</strong> {{ to_phone }} &nbsp;|&nbsp; <strong>Email:</strong> {{ to_email }}</div>
+      <div class="address-field"><strong>GSTIN:</strong> {{ to_gstin }} &nbsp;|&nbsp; <strong>State Code:</strong> {{ to_state | split: " " | first }}</div>
+      <div class="address-field"><strong>PAN:</strong> ABBCA3309B</div>
+    </div>
+    <div class="address-block">
+      <strong>Shipping / Delivered To:</strong>
+      <div class="address-field"><strong>Customer Name:</strong> {{ to_entity }}</div>
+      <div class="address-field"><strong>Address:</strong> {{ to_addr }}</div>
+      <div class="address-field"><strong>Mobile:</strong> {{ to_phone }} &nbsp;|&nbsp; <strong>Email:</strong> {{ to_email }}</div>
+      <div class="address-field"><strong>GSTIN:</strong> {{ to_gstin }}</div>
+    </div>
+  </div>
+
+  <div class="dispatch-block">
+    <strong>Dispatch Details:</strong> {{ from_entity }} &nbsp;|&nbsp; Address: {{ from_dispatch }} &nbsp;|&nbsp; GSTIN: {{ from_gstin }} &nbsp;|&nbsp; Email: {{ from_email }} &nbsp;|&nbsp; Phone: {{ from_phone }}
+  </div>
+
+  <table class="items-table">
+    <thead>
+      <tr>
+        <th style="width:4%;" class="text-center">S.No.</th>
+        <th style="width:26%;">Item Description</th>
+        <th class="text-center" style="width:7%;">HSN Code</th>
+        <th class="text-center" style="width:5%;">Qty (Pcs)</th>
+        <th class="text-center" style="width:7%;">Gross Wt (g)</th>
+        <th class="text-right"  style="width:7%;">Rate<br>(₹/g)</th>
+        <th class="text-center" style="width:7%;">Dia Wt (cts)</th>
+        <th class="text-right"  style="width:7%;">Rate<br>(₹/ct)</th>
+        <th class="text-right"  style="width:10%;">Value Before Disc.</th>
+        <th class="text-right"  style="width:8%;">Discount (₹)</th>
+        <th class="text-right"  style="width:10%;">Value After Disc.</th>
+      </tr>
+    </thead>
+    <tbody>
+
+      {% for karat in all_karats %}
+        {% comment %}── Initialise all 4 buckets for this karat ──{% endcomment %}
+        {% assign bA_qty=0 %}{% assign bA_gross=0 %}{% assign bA_net=0 %}{% assign bA_value=0 %}{% assign bA_disc=0 %}{% assign bA_has=false %}
+        {% assign bB_qty=0 %}{% assign bB_gross=0 %}{% assign bB_net=0 %}{% assign bB_dia=0 %}{% assign bB_dia_val=0 %}{% assign bB_value=0 %}{% assign bB_disc=0 %}{% assign bB_has=false %}
+        {% assign bC_qty=0 %}{% assign bC_gross=0 %}{% assign bC_net=0 %}{% assign bC_gem=0 %}{% assign bC_value=0 %}{% assign bC_has=false %}
+        {% assign bD_qty=0 %}{% assign bD_gross=0 %}{% assign bD_net=0 %}{% assign bD_dia=0 %}{% assign bD_gem=0 %}{% assign bD_dia_val=0 %}{% assign bD_value=0 %}{% assign bD_has=false %}
+
+        {% for li in order.line_items %}
+          {% assign _sku = li.sku | split: "|" %}
+          {% assign _kt  = _sku[2] | strip %}
+          {% unless _kt == karat %}{% continue %}{% endunless %}
+
+          {% comment %}── Read weights / stone data ──{% endcomment %}
+          {% assign _gw=0 %}{% assign _nw=0 %}{% assign _dia=0 %}{% assign _gem=0 %}{% assign _gw_from_prop=false %}
+          {% for p in li.properties %}
+            {% if p.first == "_gross_wt"     %}{% assign _gw  = p.last | plus: 0 %}{% assign _gw_from_prop = true %}{% endif %}
+            {% if p.first == "_net_wt"       %}{% assign _nw  = p.last | plus: 0 %}{% endif %}
+            {% if p.first == "_diamond_cts"  %}{% assign _dia = p.last | plus: 0 %}{% endif %}
+            {% if p.first == "_gemstone_cts" %}{% assign _gem = p.last | plus: 0 %}{% endif %}
+          {% endfor %}
+          {% unless _gw_from_prop %}
+            {% if li.variant.metafields.custom.total_metal_weight_g %}{% assign _gw = li.variant.metafields.custom.total_metal_weight_g | plus: 0 | times: li.quantity %}{% elsif li.product.metafields.custom.total_metal_weight_g %}{% assign _gw = li.product.metafields.custom.total_metal_weight_g | plus: 0 | times: li.quantity %}{% endif %}
+          {% endunless %}
+          {% if _nw == 0 and li.variant.metafields.custom.net_metal_weight_g %}{% assign _nw = li.variant.metafields.custom.net_metal_weight_g | plus: 0 | times: li.quantity %}{% endif %}
+          {% if _dia == 0 and li.product.metafields.custom.totaldiamondweight %}{% assign _dia = li.product.metafields.custom.totaldiamondweight | plus: 0 | times: li.quantity %}{% endif %}
+          {% if _gem == 0 and li.product.metafields.custom.coloured_stone_pcs %}{% assign _gem = li.product.metafields.custom.coloured_stone_pcs | plus: 0 | times: li.quantity %}{% endif %}
+
+          {% comment %}── Read value and discount ──{% endcomment %}
+          {% assign _disc_str="0" %}{% assign _gross_str="" %}{% assign _dia_val_str="" %}
+          {% for p in li.properties %}
+            {% if p.first == "Discount Applied" %}{% assign _disc_str  = p.last | remove: "Rs" | strip %}{% endif %}
+            {% if p.first == "Gross Value"       %}{% assign _gross_str = p.last | remove: "Rs" | strip %}{% endif %}
+            {% if p.first == "Diamond"           %}{% assign _dia_val_str = p.last | remove: "Rs" | strip %}{% endif %}
+          {% endfor %}
+          {% assign _disc_p = _disc_str | times: 100 | round %}
+          {% if _gross_str != "" %}{% assign _val_p = _gross_str | times: 100 | round %}{% else %}{% assign _val_p = li.final_line_price | plus: _disc_p %}{% endif %}
+          {% assign _dia_val_p = _dia_val_str | times: 100 | round %}
+
+          {% comment %}── Route to bucket ──{% endcomment %}
+          {% if _dia > 0 and _gem > 0 %}
+            {% assign bD_qty=bD_qty | plus: li.quantity %}{% assign bD_gross=bD_gross | plus: _gw %}{% assign bD_net=bD_net | plus: _nw %}{% assign bD_dia=bD_dia | plus: _dia %}{% assign bD_gem=bD_gem | plus: _gem %}{% assign bD_value=bD_value | plus: _val_p %}{% assign bD_disc=bD_disc | plus: _disc_p %}{% assign bD_dia_val=bD_dia_val | plus: _dia_val_p %}{% assign bD_has=true %}
+          {% elsif _dia > 0 %}
+            {% assign bB_qty=bB_qty | plus: li.quantity %}{% assign bB_gross=bB_gross | plus: _gw %}{% assign bB_net=bB_net | plus: _nw %}{% assign bB_dia=bB_dia | plus: _dia %}{% assign bB_value=bB_value | plus: _val_p %}{% assign bB_disc=bB_disc | plus: _disc_p %}{% assign bB_dia_val=bB_dia_val | plus: _dia_val_p %}{% assign bB_has=true %}
+          {% elsif _gem > 0 %}
+            {% assign bC_qty=bC_qty | plus: li.quantity %}{% assign bC_gross=bC_gross | plus: _gw %}{% assign bC_net=bC_net | plus: _nw %}{% assign bC_gem=bC_gem | plus: _gem %}{% assign bC_value=bC_value | plus: _val_p %}{% assign bC_has=true %}
+          {% else %}
+            {% assign bA_qty=bA_qty | plus: li.quantity %}{% assign bA_gross=bA_gross | plus: _gw %}{% assign bA_net=bA_net | plus: _nw %}{% assign bA_value=bA_value | plus: _val_p %}{% assign bA_disc=bA_disc | plus: _disc_p %}{% assign bA_has=true %}
+          {% endif %}
+        {% endfor %}
+
+        {% comment %}── Output Bucket A: plain gold ──{% endcomment %}
+        {% if bA_has %}
+          {% assign sno = sno | plus: 1 %}
+          {% assign bA_net_val = bA_value | minus: bA_disc %}
+          {% assign grand_value = grand_value | plus: bA_value %}{% assign grand_disc = grand_disc | plus: bA_disc %}{% assign grand_qty = grand_qty | plus: bA_qty %}{% assign grand_gross_g = grand_gross_g | plus: bA_gross %}
+          {% assign bA_rate_g = 0 %}{% if bA_gross > 0 %}{% assign bA_rate_g = bA_value | times: 0.01 | divided_by: bA_gross | round: 0 %}{% endif %}
+          <tr>
+            <td class="text-center">{{ sno }}.</td>
+            <td>{{ karat }}Kt Plain Gold Jewellery</td>
+            <td class="text-center">71131914</td>
+            <td class="text-center">{{ bA_qty }}</td>
+            <td class="text-center">{{ bA_gross | round: 3 }}</td>
+            <td class="text-right">{{ bA_rate_g }}</td>
+            <td class="text-center">—</td>
+            <td class="text-right">—</td>
+            <td class="text-right">{{ bA_value | money_without_currency | remove: ',' }}</td>
+            <td class="text-right">{{ bA_disc  | money_without_currency | remove: ',' }}</td>
+            <td class="text-right">{{ bA_net_val | money_without_currency | remove: ',' }}</td>
+          </tr>
+        {% endif %}
+
+        {% comment %}── Output Bucket B: diamond in gold ──{% endcomment %}
+        {% if bB_has %}
+          {% assign sno = sno | plus: 1 %}
+          {% assign bB_net_val = bB_value | minus: bB_disc %}
+          {% assign grand_value = grand_value | plus: bB_value %}{% assign grand_disc = grand_disc | plus: bB_disc %}{% assign grand_qty = grand_qty | plus: bB_qty %}{% assign grand_gross_g = grand_gross_g | plus: bB_gross %}
+          {% assign bB_rate_g = 0 %}{% if bB_gross > 0 %}{% assign bB_rate_g = bB_value | times: 0.01 | divided_by: bB_gross | round: 0 %}{% endif %}
+          {% assign bB_rate_ct = 0 %}{% if bB_dia > 0 and bB_dia_val > 0 %}{% assign bB_rate_ct = bB_dia_val | times: 0.01 | divided_by: bB_dia | round: 0 %}{% endif %}
+          <tr>
+            <td class="text-center">{{ sno }}.</td>
+            <td>{{ karat }}Kt Gold Jewellery with Labgrown Diamond</td>
+            <td class="text-center">71131914</td>
+            <td class="text-center">{{ bB_qty }}</td>
+            <td class="text-center">{{ bB_gross | round: 3 }}</td>
+            <td class="text-right">{{ bB_rate_g }}</td>
+            <td class="text-center">{{ bB_dia | round: 3 }}</td>
+            <td class="text-right">{% if bB_rate_ct > 0 %}{{ bB_rate_ct }}{% else %}—{% endif %}</td>
+            <td class="text-right">{{ bB_value | money_without_currency | remove: ',' }}</td>
+            <td class="text-right">{{ bB_disc  | money_without_currency | remove: ',' }}</td>
+            <td class="text-right">{{ bB_net_val | money_without_currency | remove: ',' }}</td>
+          </tr>
+        {% endif %}
+
+        {% comment %}── Output Bucket C: gemstone in gold ──{% endcomment %}
+        {% if bC_has %}
+          {% assign sno = sno | plus: 1 %}
+          {% assign grand_value = grand_value | plus: bC_value %}{% assign grand_qty = grand_qty | plus: bC_qty %}{% assign grand_gross_g = grand_gross_g | plus: bC_gross %}
+          {% assign bC_rate_g = 0 %}{% if bC_gross > 0 %}{% assign bC_rate_g = bC_value | times: 0.01 | divided_by: bC_gross | round: 0 %}{% endif %}
+          <tr>
+            <td class="text-center">{{ sno }}.</td>
+            <td>{{ karat }}Kt Gold Jewellery with Gemstones</td>
+            <td class="text-center">71131914</td>
+            <td class="text-center">{{ bC_qty }}</td>
+            <td class="text-center">{{ bC_gross | round: 3 }}</td>
+            <td class="text-right">{{ bC_rate_g }}</td>
+            <td class="text-center">—</td>
+            <td class="text-right">—</td>
+            <td class="text-right">{{ bC_value | money_without_currency | remove: ',' }}</td>
+            <td class="text-right">—</td>
+            <td class="text-right">{{ bC_value | money_without_currency | remove: ',' }}</td>
+          </tr>
+        {% endif %}
+
+        {% comment %}── Output Bucket D: diamond + gemstone ──{% endcomment %}
+        {% if bD_has %}
+          {% assign sno = sno | plus: 1 %}
+          {% assign bD_net_val = bD_value | minus: bD_disc %}
+          {% assign grand_value = grand_value | plus: bD_value %}{% assign grand_disc = grand_disc | plus: bD_disc %}{% assign grand_qty = grand_qty | plus: bD_qty %}{% assign grand_gross_g = grand_gross_g | plus: bD_gross %}
+          {% assign bD_rate_g = 0 %}{% if bD_gross > 0 %}{% assign bD_rate_g = bD_value | times: 0.01 | divided_by: bD_gross | round: 0 %}{% endif %}
+          {% assign bD_rate_ct = 0 %}{% if bD_dia > 0 and bD_dia_val > 0 %}{% assign bD_rate_ct = bD_dia_val | times: 0.01 | divided_by: bD_dia | round: 0 %}{% endif %}
+          <tr>
+            <td class="text-center">{{ sno }}.</td>
+            <td>{{ karat }}Kt Gold Jewellery with Diamond &amp; Gemstone</td>
+            <td class="text-center">71131914</td>
+            <td class="text-center">{{ bD_qty }}</td>
+            <td class="text-center">{{ bD_gross | round: 3 }}</td>
+            <td class="text-right">{{ bD_rate_g }}</td>
+            <td class="text-center">{{ bD_dia | round: 3 }}</td>
+            <td class="text-right">{% if bD_rate_ct > 0 %}{{ bD_rate_ct }}{% else %}—{% endif %}</td>
+            <td class="text-right">{{ bD_value | money_without_currency | remove: ',' }}</td>
+            <td class="text-right">{{ bD_disc  | money_without_currency | remove: ',' }}</td>
+            <td class="text-right">{{ bD_net_val | money_without_currency | remove: ',' }}</td>
+          </tr>
+        {% endif %}
+      {% endfor %}
+
+      {% comment %}── Total Qty row ──{% endcomment %}
+      <tr style="background:#f5f5f5;">
+        <td colspan="3" class="text-right" style="font-weight:bold; font-size:8px; padding:4px 5px;">Total Qty</td>
+        <td class="text-center" style="font-weight:bold;">{{ grand_qty }}</td>
+        <td class="text-center" style="font-weight:bold; font-size:7px;">{{ grand_gross_g | round: 3 }}g</td>
+        <td colspan="6"></td>
+      </tr>
+
+      {% comment %}── Tax totals ──{% endcomment %}
+      {% assign grand_net = grand_value | minus: grand_disc %}
+      {% assign taxable_value = grand_net | divided_by: 1.03 %}
+      {% assign total_tax = taxable_value | times: 0.03 %}
+      {% assign round_off = grand_net | minus: taxable_value | minus: total_tax %}
+
+      <tr class="totals-row">
+        <td colspan="10" class="text-right"><strong>Taxable Value</strong></td>
+        <td class="text-right"><strong>₹{{ taxable_value | money_without_currency | remove: ',' }}</strong></td>
+      </tr>
+      {% if is_same_state %}
+        {% assign cgst = taxable_value | times: 0.015 %}
+        {% assign sgst = taxable_value | times: 0.015 %}
+        <tr class="totals-row"><td colspan="10" class="text-right">IGST @ 3%</td><td class="text-right">₹0.00</td></tr>
+        <tr class="totals-row"><td colspan="10" class="text-right">CGST @ 1.5%</td><td class="text-right">₹{{ cgst | money_without_currency | remove: ',' }}</td></tr>
+        <tr class="totals-row"><td colspan="10" class="text-right">SGST @ 1.5%</td><td class="text-right">₹{{ sgst | money_without_currency | remove: ',' }}</td></tr>
+      {% else %}
+        {% assign igst = taxable_value | times: 0.03 %}
+        <tr class="totals-row"><td colspan="10" class="text-right">IGST @ 3%</td><td class="text-right">₹{{ igst | money_without_currency | remove: ',' }}</td></tr>
+        <tr class="totals-row"><td colspan="10" class="text-right">CGST @ 1.5%</td><td class="text-right">₹0.00</td></tr>
+        <tr class="totals-row"><td colspan="10" class="text-right">SGST @ 1.5%</td><td class="text-right">₹0.00</td></tr>
+      {% endif %}
+      <tr class="totals-row"><td colspan="10" class="text-right">Round Off +/(-)</td><td class="text-right">₹{{ round_off | money_without_currency | remove: ',' }}</td></tr>
+      <tr class="total-row">
+        <td colspan="10" class="text-right"><strong>Total Invoice Price</strong></td>
+        <td class="text-right"><strong>₹{{ grand_net | money_without_currency | remove: ',' }}</strong></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="amount-words">
+    <span>
+      {% assign ones = "Zero,One,Two,Three,Four,Five,Six,Seven,Eight,Nine,Ten,Eleven,Twelve,Thirteen,Fourteen,Fifteen,Sixteen,Seventeen,Eighteen,Nineteen" | split: "," %}
+      {% assign tens = "Zero,Ten,Twenty,Thirty,Forty,Fifty,Sixty,Seventy,Eighty,Ninety" | split: "," %}
+      {% assign total_int = grand_net | divided_by: 100 | floor %}{% assign words = "" %}
+      {% assign crores = total_int | divided_by: 10000000 %}{% if crores > 0 %}{% assign temp = crores | modulo: 100 %}{% if temp < 20 %}{% assign words = words | append: ones[temp] | append: " " %}{% else %}{% assign td = temp | divided_by: 10 %}{% assign od = temp | modulo: 10 %}{% assign words = words | append: tens[td] %}{% if od > 0 %}{% assign words = words | append: "-" | append: ones[od] %}{% endif %}{% assign words = words | append: " " %}{% endif %}{% assign words = words | append: "Crore " %}{% assign total_int = total_int | modulo: 10000000 %}{% endif %}
+      {% assign lakhs = total_int | divided_by: 100000 %}{% if lakhs > 0 %}{% assign temp = lakhs | modulo: 100 %}{% if temp < 20 %}{% assign words = words | append: ones[temp] | append: " " %}{% else %}{% assign td = temp | divided_by: 10 %}{% assign od = temp | modulo: 10 %}{% assign words = words | append: tens[td] %}{% if od > 0 %}{% assign words = words | append: "-" | append: ones[od] %}{% endif %}{% assign words = words | append: " " %}{% endif %}{% assign words = words | append: "Lakh " %}{% assign total_int = total_int | modulo: 100000 %}{% endif %}
+      {% assign thousands = total_int | divided_by: 1000 %}{% if thousands > 0 %}{% assign temp = thousands | modulo: 100 %}{% if temp < 20 %}{% assign words = words | append: ones[temp] | append: " " %}{% else %}{% assign td = temp | divided_by: 10 %}{% assign od = temp | modulo: 10 %}{% assign words = words | append: tens[td] %}{% if od > 0 %}{% assign words = words | append: "-" | append: ones[od] %}{% endif %}{% assign words = words | append: " " %}{% endif %}{% assign words = words | append: "Thousand " %}{% assign total_int = total_int | modulo: 1000 %}{% endif %}
+      {% assign hundreds = total_int | divided_by: 100 %}{% if hundreds > 0 %}{% assign words = words | append: ones[hundreds] | append: " Hundred " %}{% assign total_int = total_int | modulo: 100 %}{% endif %}
+      {% if total_int > 0 %}{% if total_int < 20 %}{% assign words = words | append: ones[total_int] %}{% else %}{% assign td = total_int | divided_by: 10 %}{% assign od = total_int | modulo: 10 %}{% assign words = words | append: tens[td] %}{% if od > 0 %}{% assign words = words | append: "-" | append: ones[od] %}{% endif %}{% endif %}{% endif %}
+      Amount in Words: Rs. {{ words }} – Only
+    </span>
+    <span>E. &amp; O. E.</span>
+  </div>
+
+  <div class="footer-section">
+    <div class="footer-left">
+      <h3>Terms and Conditions</h3>
+      <p><strong>1.</strong> We hereby certify that our registration certificate under the Goods and Service Tax Act, 2017 is in force on the date of this invoice.</p>
+      <p><strong>2.</strong> We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.</p>
+      <p><strong>3.</strong> Any disputes subject to Mumbai jurisdiction.</p>
+      <p><strong>4.</strong> Refer company's website for other terms and conditions.</p>
+      <p><strong>5.</strong> The consumer can get the purity of hallmarked jewelry/artefacts verified from any of the BIS recognized A&amp;H centers. List available on www.bis.gov.in</p>
+      <p style="margin-top:4px; font-size:6.5px;">No E-way Bill required — goods exempted per serial no. 4/5 to the annexure to Rule 138(14) of the CGST Rules, 2017.</p>
+    </div>
+    <div class="footer-right">
+      <h3>Bank Details –</h3>
+      <p><strong>1. ACCOUNT NAME:</strong> AURACARAT PVT LTD</p>
+      <p><strong>2. BANK ACC NO:</strong> 924020062754092</p>
+      <p><strong>3. IFSC:</strong> UTIB0000186</p>
+      <p><strong>4. BANK:</strong> AXIS BANK, MATRU SMRITI, LINKING ROAD, KHAR WEST, MUMBAI 400052</p>
+    </div>
+  </div>
+
+  <div class="received-section">
+    <div class="received-block">
+      <strong>For Goods Received ({{ to_entity }})</strong>
+      <p>Signature &amp; Date: ___________________________</p>
+      <p style="margin-top:6px;">Received By &amp; On: ___________________________</p>
+      <p style="margin-top:4px;">Official Stamp &amp; Seal</p>
+    </div>
+    <div class="received-block" style="text-align:right;">
+      <strong>For – Auracarat Private Limited</strong>
+      <p>Authorized Signatory</p>
+      <p style="margin-top:4px;">Official Stamp &amp; Seal</p>
+    </div>
+  </div>
+
+  <div style="border-top:2px solid #000; padding:8px 14px; font-size:7px; color:#444; text-align:center; line-height:1.5;">
+    <strong>COMPUTER GENERATED INVOICE</strong> — Electronically generated and legally valid without a physical signature or stamp, in accordance with the Information Technology Act, 2000 and applicable GST rules.
+  </div>
+</div>

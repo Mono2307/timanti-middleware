@@ -1,7 +1,12 @@
 'use strict';
 
 /**
- * Delivery challan — make and cancel from an explicit button.
+ * Delivery challan and B2B sale — make and cancel from an explicit button.
+ *
+ * One form, two documents (rules.js DOCS). Both use the challan valuation. A B2B sale is a tax invoice:
+ * 3% GST on top, its own AURA- series (shared with the manual-serials sheet), and a compulsory GSTIN when
+ * the buyer is not one of our stores. One document per draft, and never on a customer's own sale draft.
+ * The GSTIN is carried as a gstin:… TAG, because the print app reads only the first 10 pinned metafields.
  *
  * Called by the "Delivery challan" admin action (apps/metafield-manager/extensions/delivery-challan),
  * which sits under More actions on a draft order. It replaces typing the make-memo-custom /
@@ -41,11 +46,10 @@ const { log } = require('../../core/logger');
 const { verifySessionToken } = require('../after-sales/session_token');
 const serialization = require('../serialization');
 const { SERIAL_DEPS } = require('../serialization/routes');
-const { STORES, DEMO_STORES, isDemo, missingForMake } = require('./rules');
+const { STORES, DEMO_STORES, DOCS, docOfType, isDemo, missingForMake, cleanGstin, customerSaleSigns } = require('./rules');
 
-const DOC_TYPE = 'delivery_challan';
-const ISSUED_TAG = 'dc-issued';
-const CANCELLED_TAG = 'dc-cancelled';
+const DOC_TAGS = Object.values(DOCS).flatMap(d => [d.issuedTag, d.cancelledTag]);
+const GSTIN_TAG = /^gstin:/i;
 const LEGACY_TAGS = ['make-memo-custom', 'cancel-memo-custom'];
 
 function requireStaffSession(req, res, next) {
@@ -98,14 +102,21 @@ function originOf(draft, mf) {
 function customerAddress(draft) {
   const a = (draft.shipping_address && draft.shipping_address.address1) ? draft.shipping_address : draft.billing_address;
   if (!a || !a.address1 || !a.province_code) return null;
-  return { name: a.name || '', line: [a.address1, a.address2, a.city, a.province, a.zip].filter(Boolean).join(', '), province: a.province_code };
+  return { name: a.name || '', line: [a.address1, a.address2, a.city, a.province, a.zip].filter(Boolean).join(', '), province: a.province_code, billingProvince: draft.billing_address?.province_code || '' };
 }
 
+const gstinOf = (tags) => cleanGstin((tags.find(t => GSTIN_TAG.test(t)) || '').replace(GSTIN_TAG, ''));
+
+// The draft's document, whichever kind it is. Make allows only one per draft; if an older draft somehow
+// has both, the live one is the one that matters.
 async function ledgerRow(supabase, id) {
-  const { data } = await supabase.from('serial_ledger')
-    .select('serial_code, status, store_code, created_at, cancelled_at')
-    .eq('doc_type', DOC_TYPE).eq('resource_id', String(id)).maybeSingle();
-  return data || null;
+  const { data, error } = await supabase.from('serial_ledger')
+    .select('doc_type, serial_code, status, store_code, created_at, cancelled_at')
+    .in('doc_type', Object.values(DOCS).map(d => d.docType)).eq('resource_id', String(id));
+  // A failed read must not look like "no document yet", or Make could raise a second one.
+  if (error) throw new Error(`could not read the serial ledger: ${error.message}`);
+  const rows = data || [];
+  return rows.find(r => r.status === 'active') || rows[0] || null;
 }
 
 function register(app, ctx) {
@@ -120,12 +131,17 @@ function register(app, ctx) {
       const { draft, mf } = await readDraft(id);
       const tags = splitTags(draft.tags);
       const row = await ledgerRow(supabase, id);
+      const doc = row ? docOfType(row.doc_type) : null;
       let preview = null;
-      if (challan.enabled && !(row && row.status === 'active' && tags.includes(ISSUED_TAG))) {
+      if (challan.enabled && !(row && row.status === 'active' && tags.includes(doc.issuedTag))) {
         const r = await challan.computeChallanReprice(draft, await ctx.getShopifyToken());
         // The reprice carries no tax, so its line figure IS the Taxable Value the challan prints.
         const lines = r.preview;
-        preview = { lines, total: +lines.reduce((s, l) => s + l.challan, 0).toFixed(2) };
+        // totalWithGst: what a B2B sale charges, 3% on each line exactly as the reprice writes it.
+        preview = {
+          lines, total: +lines.reduce((s, l) => s + l.challan, 0).toFixed(2),
+          totalWithGst: +lines.reduce((s, l) => s + +(l.challan * 1.03).toFixed(2), 0).toFixed(2),
+        };
       }
       return res.json({
         ok: true, enabled: challan.enabled, stores: STORES, demoStores: DEMO_STORES,
@@ -137,12 +153,15 @@ function register(app, ctx) {
         deliveryCode: normCode(mf.delivery_code),
         shipOutside: String(mf.ship_outside_codes || '').trim().toLowerCase() === 'yes',
         customerAddress: customerAddress(draft),
+        gstin: gstinOf(tags),
+        // Why this draft cannot take a document at all (only asked before one exists).
+        customerSale: row ? [] : customerSaleSigns(tags, mf),
         challan: row ? {
-          number: row.serial_code, status: row.status, issuedAt: row.created_at, cancelledAt: row.cancelled_at,
+          kind: doc.kind, number: row.serial_code, status: row.status, issuedAt: row.created_at, cancelledAt: row.cancelled_at,
           // Active with no dc-issued tag: numbered, but the pricing step has not run (or it was
           // raised with the old tag, whose pricing already happened — Make is safe either way).
-          priced: tags.includes(ISSUED_TAG),
-          cancelReason: mf.challan_cancel_reason || '',
+          priced: tags.includes(doc.issuedTag),
+          cancelReason: mf[doc.reasonKey] || '',
         } : null,
         preview,
       });
@@ -161,8 +180,21 @@ function register(app, ctx) {
       if (draft.status === 'completed') return res.status(409).json({ ok: false, error: 'this draft has already been converted to an order' });
 
       const row = await ledgerRow(supabase, id);
+      // Absent = an app version from before the B2B option existed: always a challan.
+      const asked = DOCS[req.body?.kind || 'challan'];
+      if (!asked) return res.status(400).json({ ok: false, error: 'unknown document type' });
+      const doc = row ? docOfType(row.doc_type) : asked;
       if (row && row.status === 'cancelled') {
-        return res.status(409).json({ ok: false, error: `this draft's challan ${row.serial_code} was cancelled — duplicate the draft to raise a new challan, so the cancelled number is never reprinted` });
+        return res.status(409).json({ ok: false, error: `this draft's ${doc.label} ${row.serial_code} was cancelled — duplicate the draft to raise a new one, so the cancelled number is never reprinted` });
+      }
+      if (row && doc.kind !== asked.kind) {
+        return res.status(409).json({ ok: false, error: `this draft already has ${doc.label} ${row.serial_code} — raise the ${asked.label} on a new draft order` });
+      }
+      if (!row) {
+        const signs = customerSaleSigns(splitTags(draft.tags), mf);
+        if (signs.length) {
+          return res.status(409).json({ ok: false, error: `this looks like the customer's own sale draft (it has ${signs.join(', ')}) — raise the ${asked.label} on a new draft order, because the prices are different` });
+        }
       }
 
       const shipOutside = req.body?.shipOutside === true;
@@ -177,24 +209,31 @@ function register(app, ctx) {
       }
       const origin = tagOrigin || requested || normCode(mf.state_code);
       const address = customerAddress(draft);
+      const gstin = doc.gst && shipOutside ? cleanGstin(req.body?.gstin) : '';
       const productLines = (draft.line_items || []).filter(li => parseFloat(li.price) >= 0).length;
 
       if (!row) {
-        const missing = missingForMake({ origin, deliveryCode, shipOutside, address, productLines });
-        if (missing.length) return res.status(422).json({ ok: false, error: 'cannot make the challan yet — missing', missing });
+        const missing = missingForMake({ origin, deliveryCode, shipOutside, address, productLines, kind: doc.kind, gstin });
+        if (missing.length) return res.status(422).json({ ok: false, error: `cannot make the ${doc.label} yet — missing`, missing });
 
         // 1. Where it comes from and goes. Written before the number so the printed document and the ledger row
         //    read the same destination.
         if (!tagOrigin) await upsertText(id, metafields, 'state_code', origin);
         await upsertText(id, metafields, 'ship_outside_codes', shipOutside ? 'Yes' : 'No');
         if (!shipOutside) await upsertText(id, metafields, 'delivery_code', deliveryCode);
+        // The buyer's GSTIN goes on before the number, so a retry after any later failure still has it.
+        const before = splitTags(draft.tags);
+        const withGstin = [...before.filter(t => !GSTIN_TAG.test(t)), ...(gstin ? [`gstin:${gstin}`] : [])];
+        if (withGstin.join() !== before.join()) {
+          await putJson(`draft_orders/${id}.json`, { draft_order: { id: Number(id), tags: withGstin.join(', ') } });
+        }
       }
 
       // 2. The number. Idempotent: an active row for this draft comes straight back.
       let number = row && row.serial_code;
       if (!row) {
         const r = await serialization.mintSerial(SERIAL_DEPS(), {
-          docType: DOC_TYPE, storeCode: origin, deliveryCode: shipOutside ? '' : deliveryCode,
+          docType: doc.docType, storeCode: origin, deliveryCode: shipOutside ? '' : deliveryCode,
           resourceType: 'draft_order', resourceId: id, resourceName: draft.name, stamp: true,
         });
         number = r.serial_code;
@@ -205,12 +244,14 @@ function register(app, ctx) {
       // 3. The prices — once, in the same write that adds the dc-issued tag.
       let preview = null;
       ({ draft } = await readDraft(id));   // fresh line items and tags after the metafield writes
-      const tags = splitTags(draft.tags).filter(t => !LEGACY_TAGS.includes(t.toLowerCase()));
-      if (!tags.includes(ISSUED_TAG)) {
-        const r = await challan.applyChallanReprice(draft, [...tags, ISSUED_TAG].join(', '));
+      // A duplicated draft carries the original's document tags. With no ledger row of its own they say
+      // nothing about THIS draft, so they are dropped and it is priced; on a retry (row) its own tag counts.
+      const tags = splitTags(draft.tags).filter(t => !LEGACY_TAGS.includes(t.toLowerCase()) && ((row && t === doc.issuedTag) || !DOC_TAGS.includes(t)));
+      if (!tags.includes(doc.issuedTag)) {
+        const r = await challan.applyChallanReprice(draft, [...tags, doc.issuedTag].join(', '), undefined, { gst: doc.gst });
         preview = r.preview;
       }
-      return res.json({ ok: true, number, priced: true, preview });
+      return res.json({ ok: true, kind: doc.kind, number, priced: true, preview });
     } catch (e) {
       log.error('challan', `make ${id}: ${e.response?.data ? JSON.stringify(e.response.data) : e.message}`);
       return res.status(e.status || 500).json({ ok: false, error: `${e.message} — press Make again: the same number is kept and the step that failed is retried` });
@@ -224,11 +265,12 @@ function register(app, ctx) {
     if (!reason) return res.status(422).json({ ok: false, error: 'a reason is required', missing: ['reason for cancelling'] });
     try {
       const row = await ledgerRow(supabase, id);
-      if (!row) return res.status(404).json({ ok: false, error: 'this draft has no delivery challan to cancel' });
+      if (!row) return res.status(404).json({ ok: false, error: 'this draft has no delivery challan or B2B sale to cancel' });
+      const doc = docOfType(row.doc_type);
       if (row.status === 'cancelled') return res.json({ ok: true, number: row.serial_code, alreadyCancelled: true });
 
       // 1. The ledger is the record: the number is retired and never handed out again.
-      await serialization.cancelSerial(SERIAL_DEPS(), { docType: DOC_TYPE, resourceId: id });
+      await serialization.cancelSerial(SERIAL_DEPS(), { docType: doc.docType, resourceId: id });
       log.info('challan', `draft ${id}: ${row.serial_code} cancelled — ${reason}`);
 
       // 2. The draft. Prices are deliberately left as they are. The printed number is marked so a
@@ -236,11 +278,11 @@ function register(app, ctx) {
       //    Best-effort: the number is already void in the ledger, which is what counts.
       try {
         const { draft, metafields } = await readDraft(id);
-        await upsertText(id, metafields, 'challan_cancel_reason', reason);
+        await upsertText(id, metafields, doc.reasonKey, reason);
         await upsertText(id, metafields, 'serial_code', `${row.serial_code} (CANCELLED)`);
         if (draft.status !== 'completed') {
-          const tags = splitTags(draft.tags).filter(t => t !== ISSUED_TAG && !LEGACY_TAGS.includes(t.toLowerCase()));
-          if (!tags.includes(CANCELLED_TAG)) tags.push(CANCELLED_TAG);
+          const tags = splitTags(draft.tags).filter(t => t !== doc.issuedTag && !LEGACY_TAGS.includes(t.toLowerCase()));
+          if (!tags.includes(doc.cancelledTag)) tags.push(doc.cancelledTag);
           await putJson(`draft_orders/${id}.json`, { draft_order: { id: Number(id), tags: tags.join(', ') } });
         }
       } catch (e) {

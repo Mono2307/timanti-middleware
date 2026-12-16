@@ -6,7 +6,9 @@ handle = "delivery-challan"
 uid = "5080b5ae-780f-ba48-51f3-45ee6d2db5c9fef66cba"
 type = "ui_extension"
 
-# Admin action: "Delivery challan" under More actions on a draft order. Makes the challan (prices the
+# Admin action: "Delivery challan / B2B sale" under More actions on a draft order. Staff pick the
+# document. A B2B sale uses the challan valuation plus 3% GST and draws an AURA- invoice number; the buyer's
+# GSTIN is compulsory when the buyer is not one of our stores. Makes the challan (prices the
 # draft at gold + making 100%, diamond 50%, and draws the DC- number) and cancels it, each behind an
 # explicit button and a confirmation. Replaces typing the make-memo-custom / cancel-memo-custom tags.
 # Talks to the middleware: src/modules/challan/routes.js.

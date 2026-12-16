@@ -391,6 +391,13 @@ app.post('/api/serial/order-serial', async (req, res) => {
     return;
   }
 
+  // A B2B sale already has its AURA- invoice number, drawn on the draft. Converting that draft must not
+  // also draw a retail TM number: the copied serial_code can arrive after this webhook, the tag cannot.
+  if (/(^|,)\s*b2b-(issued|cancelled)\s*(,|$)/i.test(String(order.tags || ''))) {
+    console.log(`[serial] order ${order.name || order.id} is a B2B sale — no retail invoice number drawn`);
+    return;
+  }
+
   const _numKey = String(order.id);
   if (_numberingInFlight.has(_numKey)) {
     console.log(`[serial] order ${order.name || order.id} — numbering already in flight, duplicate webhook ignored`);
@@ -511,6 +518,7 @@ async function runSerialBackfill(req, res) {
 
       const tags = (o.tags || '').split(',').map(t => t.trim().toLowerCase());
       if (skipTag && tags.includes(skipTag.toLowerCase())) { skipped.push({ name: o.name, reason: 'skip-tag' }); continue; }
+      if (tags.includes('b2b-issued') || tags.includes('b2b-cancelled')) { skipped.push({ name: o.name, reason: 'b2b-sale' }); continue; }
 
       const mf = await serialization.readSerialMetafields(deps, 'orders', String(o.id), token);
       if (mf.serial_code) { skipped.push({ name: o.name, reason: 'already', serial_code: mf.serial_code }); continue; }

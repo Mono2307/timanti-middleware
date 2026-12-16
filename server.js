@@ -273,6 +273,7 @@ async function cancelDocSerial(draft, docType, removeTag = null) {
 async function handleDocumentSerialTags(draft) {
   if (!SERIAL_MEMO_TRANSFER) return;
   const tags = (draft.tags || '').split(',').map(t => t.trim().toLowerCase());
+  if (tags.includes('b2b-issued')) return;   // a B2B sale draft never also takes a challan number
   if (tags.includes('make-memo-custom'))        await assignDocSerial(draft, 'delivery_challan', 'make-memo-custom');
   else if (tags.includes('cancel-memo-custom')) await cancelDocSerial(draft, 'delivery_challan', 'cancel-memo-custom');
 }
@@ -1384,6 +1385,13 @@ function pricingBasisHash(lineItems) {
 async function wipeStalePositionalPricing(draft) {
   const draftOrderId = draft.id;
   if (!draftOrderId) return;
+  // A locked buy-plan draft is never priced from these fields, and a piece added to one is never stamped
+  // by hydration, so this would run (and queue the auto discount) on every update until Change product is
+  // pressed. Change product takes the lock off for one pass, and the clean-up happens then.
+  if (buyPlanLock.isRateLocked(draft.tags)) return;
+  // In that pass custom.gold_rate has just been written FOR the new line-up (buy-plan/final.js
+  // startReprice), possibly the rate locked on day 1: clearing it would price the pieces at today's rate.
+  const rateIsNew = buyPlanLock.isChangeReprice(draft.tags);
 
   const current = pricingBasisHash(draft.line_items);
   if (!current) return;   // no product lines yet — nothing to fingerprint
@@ -1424,7 +1432,8 @@ async function wipeStalePositionalPricing(draft) {
   // is here now. Everything positional points at a different product.
   const isSet  = v => { const s = String(v ?? '').trim(); return s !== '' && s !== '[]' && s !== '0'; };
   const doomed = all.filter(m =>
-    m.namespace === 'custom' && POSITIONAL_PRICING_KEYS.includes(m.key) && isSet(m.value)
+    m.namespace === 'custom' && POSITIONAL_PRICING_KEYS.includes(m.key) && isSet(m.value) &&
+    !(rateIsNew && m.key === 'gold_rate')
   );
 
   for (const mf of doomed) {
@@ -2271,7 +2280,9 @@ async function handleRecalculatePriceTag(draft, { force = false } = {}) {
 // make-memo-custom tag path below and by the Delivery challan admin action (src/modules/challan),
 // which also uses it to show staff the new prices before they confirm.
 // Returns { allLineItems, preview: [{ title, quantity, current, challan }], totalBasis, repricedCount }.
-async function computeChallanReprice(draft, token) {
+// opts.gst (B2B sale): same valuation, plus 3% GST, written in the retail convention — Gross Value is
+// pre-discount and tax-inclusive, Taxable Value is after discount, and the line price includes the GST.
+async function computeChallanReprice(draft, token, { gst = false } = {}) {
   const rs = (v) => parseFloat(String(v || '0').replace('Rs', '').replace(/,/g, '').trim()) || 0;
 
   // Component weights (fractions): full gold + making, half the stone value.
@@ -2313,6 +2324,7 @@ async function computeChallanReprice(draft, token) {
     // Prorate any order-level discount by this item's share of the weighted basis.
     const itemDiscount = totalBasis > 0 ? totalDiscount * (basis / totalBasis) : 0;
     const finalValue   = Math.max(0, basis - itemDiscount);   // = taxable value; no GST on a challan
+    const charged      = gst ? +(finalValue * 1.03).toFixed(2) : finalValue;
 
     // The split props are stripped, never rewritten: this reprice prorates a NATIVE order-level
     // discount across the weighted basis, so its cut is not attributable to diamond or making at all.
@@ -2321,14 +2333,15 @@ async function computeChallanReprice(draft, token) {
     const OVERWRITE = new Set(['Gross Value', 'Taxable Value', 'GST', 'Discount Applied', ...DISCOUNT_SPLIT_PROPS]);
     const updatedProps = (item.properties || []).filter(p => !OVERWRITE.has(p.name));
     updatedProps.push(
-      { name: 'Gross Value',      value: `Rs${basis.toFixed(2)}` },
+      { name: 'Gross Value',      value: `Rs${(gst ? basis * 1.03 : basis).toFixed(2)}` },
       { name: 'Taxable Value',    value: `Rs${finalValue.toFixed(2)}` },
+      ...(gst ? [{ name: 'GST', value: `Rs${(charged - finalValue).toFixed(2)}` }] : []),
       { name: 'Discount Applied', value: `Rs${itemDiscount.toFixed(2)}` },
     );
     repricedMap.set(item.id, {
       variant_id: item.variant_id || undefined,
       quantity: item.quantity,
-      price: (finalValue / (item.quantity || 1)).toFixed(2),
+      price: (charged / (item.quantity || 1)).toFixed(2),
       properties: updatedProps,
     });
     preview.push({
@@ -2351,11 +2364,11 @@ async function computeChallanReprice(draft, token) {
 
 // Writes the challan prices onto the draft in ONE GraphQL write, with the given tag string (the
 // caller decides which tags stay). Throws on failure — the admin action has to be able to say so.
-async function applyChallanReprice(draft, tagString, token) {
+async function applyChallanReprice(draft, tagString, token, opts) {
   const t = token || await getShopifyToken();
-  const r = await computeChallanReprice(draft, t);
+  const r = await computeChallanReprice(draft, t, opts);
   await gqlSetDraftLineItems(draft.id, r.allLineItems, t, { tags: tagString, clearDiscount: true });
-  console.log(`✅ Draft ${draft.id}: challan reprice — G100/D50/M100%, ${r.repricedCount} item(s), basis=Rs${r.totalBasis.toFixed(2)}`);
+  console.log(`✅ Draft ${draft.id}: ${opts?.gst ? 'B2B sale' : 'challan'} reprice — G100/D50/M100%, ${r.repricedCount} item(s), basis=Rs${r.totalBasis.toFixed(2)}`);
   return r;
 }
 
@@ -2364,6 +2377,8 @@ async function handleWeightedDocReprice(draft) {
   const tags  = (draft.tags || '').split(',').map(t => t.trim());
   const lower = tags.map(t => t.toLowerCase());
   if (!lower.includes('make-memo-custom')) return;
+  // One document per draft: the old challan tag must not touch a draft that carries a B2B sale.
+  if (lower.includes('b2b-issued')) { console.warn(`make-memo-custom ignored on draft ${draft.id}: it has a B2B sale`); return; }
   const triggerTag = 'make-memo-custom';
 
   try {
@@ -3524,7 +3539,7 @@ async function handleApplyDiscountTag(draft) {
 async function queueAutoDiamond(draft) {
   try {
     const draftOrderId = String(draft?.id || '');
-    if (!draftOrderId) return;
+    if (!draftOrderId || buyPlanLock.isRateLocked(draft.tags)) return;   // a locked plan draft takes no discount
     const base    = process.env.SHOPIFY_STORE_URL;
     const token   = await getShopifyToken();
     const headers = { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' };
