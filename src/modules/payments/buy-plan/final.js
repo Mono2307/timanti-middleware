@@ -133,7 +133,12 @@ async function startReprice(plan, d, tag = CHANGE_REPRICE_TAG, { locked = null }
   if (!rates.length) throw new Error('no jewellery lines to reprice');
   const missing = rates.filter(r => !r.newRate);
   if (missing.length) throw new Error(`no gold rate today for: ${missing.map(r => r.title || `line ${r.idx + 1}`).join(', ')}`);
-  await updateDraftOrderMetafields(d.id, { gold_rate: rates.map(r => r.newRate.toFixed(2)).join(',') });
+  const goldRate = rates.map(r => r.newRate.toFixed(2)).join(',');
+  await updateDraftOrderMetafields(d.id, { gold_rate: goldRate });
+  // That write only logs a failure, and the engine would then price the pieces at whatever rate was there.
+  const { metafields = [] } = await getJson(`draft_orders/${d.id}/metafields.json`);
+  const saved = metafields.find(m => m.namespace === 'custom' && m.key === 'gold_rate');
+  if (String(saved?.value || '') !== goldRate) throw new Error('the gold rate could not be saved on the draft, try again');
   const tags = [...new Set([...d.tags.filter(t => t.toLowerCase() !== RATE_LOCK_TAG), tag, 'reprice'])];
   await putJson(`draft_orders/${d.id}.json`, { draft_order: { id: d.id, tags: tags.join(', ') } });
   return rates;

@@ -41,6 +41,7 @@ fake('./notify.js', {
   sendForfeited: async () => world.sent.push('forfeit-alert'),
 });
 fake('./final.js', {
+  startReprice: async (plan, d, tag, { locked }) => { world.repricedAt.push(locked); return []; },
   startFinalReprice: async (plan, d) => { world.repriced.push(d.id); d.tags.push('rate-locked', 'sync-payment'); return { rates: [], changes: [], skipped: [] }; },
   finalRepriceDone: (tags) => tags.includes('rate-locked') && !tags.includes('buy-plan-final') && !tags.includes('sync-payment'),
   changeRepriceDone: (tags) => !tags.includes('buy-plan-change') && !tags.includes('reprice'),
@@ -78,7 +79,7 @@ function reset({ legs = [], status = 'open', mode = 'gold', tags = ['buy-plan', 
     start_date: START, due_dates: D, mode, gold_value: null, final_total: null, price_changes: [],
     acknowledged_paid: legs.reduce((s, l) => s + l.value, 0), lines_key: realDraft.linesKey([ring]), ...over }];
   world.drafts = { 100: { id: '100', draft: { name: '#D300', status, line_items: lines }, mf: {}, tags: [...tags], customer: {}, total: 120000, legs } };
-  world.markers = new Set(); world.config = {}; world.sent = []; world.links = []; world.repriced = []; world.vouchers = [];
+  world.markers = new Set(); world.config = {}; world.sent = []; world.links = []; world.repriced = []; world.repricedAt = []; world.vouchers = [];
   world.written = []; world.openLink = null; world.writeFails = false;
 }
 const paid = (date, value) => ({ value, date });
@@ -352,7 +353,8 @@ const five = D.slice(0, 5).map(d => paid(d, 20000));
 
   await t('a size change on a gold plan: stays a gold plan, the rate lock goes back on, and no final reprice follows', async () => {
     reset({ mode: 'gold', legs: [paid(START, 50000)], tags: ['buy-plan'],
-      over: { gold_value: 50000, change_pending: { started_at: new Date().toISOString(), old_total: 120000, lost_lock: false, rate_kept: true, kind: 'variant', from: 'Ring — 12', to: 'Ring — 14' } } });
+      over: { gold_value: 50000, change_pending: { started_at: new Date().toISOString(), old_total: 120000, lost_lock: false, rate_kept: true, rates: [10000], kind: 'variant', from: 'Ring — 12', to: 'Ring — 14' } },
+      lines: [{ ...ring, properties: [{ name: '_gold_rate', value: '10000' }] }] });
     world.drafts[100].total = 130000;
     await runBuyPlanSweep({ now: at('2026-11-01') });
     const p = world.plans[0];
@@ -362,6 +364,20 @@ const five = D.slice(0, 5).map(d => paid(d, 20000));
     assert.strictEqual(S.lockState(p), 'rate');
     await runBuyPlanSweep({ now: at('2027-03-22') });
     assert.deepStrictEqual(world.repriced, []);
+  });
+
+  await t('a size change that came back at another gold rate is priced again, then stopped; the customer is never told', async () => {
+    reset({ mode: 'gold', legs: [paid(START, 50000)], tags: ['buy-plan'],
+      over: { gold_value: 50000, change_pending: { started_at: new Date().toISOString(), old_total: 120000, rate_kept: true, rates: [10000], kind: 'variant' } },
+      lines: [{ ...ring, properties: [{ name: '_gold_rate', value: '11000' }] }] });
+    await runBuyPlanSweep({ now: at('2026-11-01') });
+    await runBuyPlanSweep({ now: at('2026-11-01') });
+    assert.deepStrictEqual(world.repricedAt, [[10000], [10000]]);
+    assert.deepStrictEqual(world.sent, []);
+    const r = await runBuyPlanSweep({ now: at('2026-11-01') });
+    assert.match(r.plans[0].action, /stopped/);
+    assert.ok(world.plans[0].change_pending);
+    assert.deepStrictEqual(world.sent, ['digest:1']);
   });
 
   await t('cheaper piece than already paid: NO voucher; the store is prompted, and the digest keeps it open', async () => {

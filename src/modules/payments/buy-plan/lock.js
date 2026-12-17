@@ -36,6 +36,9 @@ function isRateLocked(tags) {
   return list.includes(RATE_LOCK_TAG) || list.includes(BUY_PLAN_TAG);
 }
 
+// The one reprice a product change asked for is under way (server.js wipeStalePositionalPricing).
+const isChangeReprice = (tags) => tagList(tags).includes(CHANGE_REPRICE_TAG);
+
 // The tags a reprice writes back: buy-plan-final becomes rate-locked, buy-plan-change just goes.
 // Anything else is untouched.
 function relockAfterReprice(tags) {
@@ -46,4 +49,4 @@ function relockAfterReprice(tags) {
   return kept.some(t => t.toLowerCase() === RATE_LOCK_TAG) ? kept : [...kept, RATE_LOCK_TAG];
 }
 
-module.exports = { RATE_LOCK_TAG, BUY_PLAN_TAG, FINAL_REPRICE_TAG, CHANGE_REPRICE_TAG, REFUSED_NOTE, isRateLocked, relockAfterReprice };
+module.exports = { RATE_LOCK_TAG, BUY_PLAN_TAG, FINAL_REPRICE_TAG, CHANGE_REPRICE_TAG, REFUSED_NOTE, isRateLocked, isChangeReprice, relockAfterReprice };

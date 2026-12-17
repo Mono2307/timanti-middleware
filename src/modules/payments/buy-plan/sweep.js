@@ -38,7 +38,8 @@ const { voucherDue } = require('./credit');
 const { readDraft, snapshotOf, todayIst, daysBetween, adminDraftUrl, linesKey,
   linesToRestore, withRestored, writeDraftLines, withTags, collectFresh, SYNC_TAG } = require('./draft');
 const { readInstallments } = require('../installments');
-const { isRateLocked, RATE_LOCK_TAG } = require('./lock');
+const { isRateLocked, RATE_LOCK_TAG, CHANGE_REPRICE_TAG } = require('./lock');
+const { atLockedRates } = require('./change');
 const { putJson } = require('../../../core/shopify');
 
 const REMIND_DAYS_BEFORE = 3;
@@ -54,6 +55,7 @@ const POLL_MS = 15 * 1000;
 const POLL_FOR_MS = 10 * 60 * 1000;
 const FRESH_WAIT_MS = 5 * 60 * 1000;
 const STUCK_AFTER_MS = 60 * 60 * 1000;
+const RATE_TRIES = 3;
 
 const digestRow = (plan, d, n, k, due, amount, extra = {}) => ({
   draftName: plan.draft_name, adminUrl: adminDraftUrl(d.id), customerName: plan.customer_name,
@@ -88,6 +90,25 @@ async function finishChange(plan, d, today, { dryRun }) {
         note: 'Product change: the reprice has not finished. Open the draft and check its tags (buy-plan-change / reprice).' }) : null };
   }
   if (dryRun) return { plan: plan.draft_name, action: 'would finish the product change' };
+
+  // A variant change keeps the locked gold rate: if the reprice did not use it, price again before the
+  // customer is told anything. After RATE_TRIES the store is told, and the change stays open.
+  if (pending.rate_kept && !atLockedRates(d.draft.line_items, pending.rates)) {
+    const tries = (pending.tries || 1) + 1;
+    if (tries <= RATE_TRIES) {
+      log.warn('buy-plan', `${plan.draft_name}: the reprice did not use the locked gold rate, pricing again (${tries} of ${RATE_TRIES})`);
+      await final.startReprice(plan, d, CHANGE_REPRICE_TAG, { locked: pending.rates });
+      const again = { ...pending, tries, started_at: new Date().toISOString() };
+      plan.change_pending = again;
+      await store.updatePlan(plan.id, { change_pending: again });
+      followUp(plan.id);
+      return { plan: plan.draft_name, action: 'waiting for the product-change reprice (again, at the locked rate)' };
+    }
+    log.error('buy-plan', `${plan.draft_name}: the pieces are not at the locked gold rate after ${RATE_TRIES} reprices`);
+    return { plan: plan.draft_name, action: 'product change stopped: not at the locked gold rate',
+      digest: digestRow(plan, d, S.countOf(plan), 0, today, 0, { overdue: true, stuck: true,
+        note: 'Size or colour change: the pieces could not be priced at the locked gold rate. The customer has not been told. Tell HQ before taking a payment.' }) };
+  }
 
   const oldTotal = S.currentTotal(plan);
   const newTotal = d.total;

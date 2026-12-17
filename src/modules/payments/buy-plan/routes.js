@@ -331,7 +331,7 @@ async function changeProduct(req, res) {
     }
     const lostLock = plan.mode === 'gold' && !keepsRate;
     const rates = await final.startReprice(plan, d, CHANGE_REPRICE_TAG, { locked: keepsRate ? change.rates : null });
-    const pending = { started_at: new Date().toISOString(), old_total: S.currentTotal(plan), lost_lock: lostLock, rate_kept: keepsRate,
+    const pending = { started_at: new Date().toISOString(), old_total: S.currentTotal(plan), lost_lock: lostLock, rate_kept: keepsRate, rates: keepsRate ? change.rates : null,
       kind: change.kind, from: change.from, to: change.to, by: req.staff?.sub || null };
     await store.updatePlan(plan.id, { mode: keepsRate ? 'gold' : 'equal', change_pending: pending });
     followUp(plan.id);

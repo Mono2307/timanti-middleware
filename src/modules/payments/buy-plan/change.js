@@ -53,6 +53,14 @@ function classifyChange(oldLines, newLines, { oldRates = '', today = {} } = {}) 
   return { kind: 'variant', rates };
 }
 
+// Pure. After a variant change's reprice: is every piece on the draft really at its locked rate? Both in
+// the line order the reprice used. The lock is a promise to the customer, so it is checked, not assumed.
+function atLockedRates(lineItems, rates) {
+  const lines = productLines(lineItems);
+  return lines.length === (rates || []).length && lines.every((li, i) => sameExact(rs(prop(li, '_gold_rate')), rates[i]));
+}
+const sameExact = (a, b) => a > 0 && Math.abs(a - b) < 0.01;
+
 async function variantRate(id) {
   const { metafields = [] } = await getJson(`variants/${id}/metafields.json`);
   return parseFloat((metafields.find(x => x.namespace === 'custom' && x.key === 'gold_rate') || {}).value) || 0;
@@ -72,4 +80,4 @@ async function changeOf(plan, d, { rateOf = variantRate } = {}) {
   return { ...c, keepsRate: plan.mode === 'gold' && c.kind === 'variant', from: describe(snap.line_items), to: describe(d.draft.line_items) };
 }
 
-module.exports = { classifyChange, changeOf, describe };
+module.exports = { classifyChange, atLockedRates, changeOf, describe };

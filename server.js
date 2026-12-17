@@ -1385,6 +1385,13 @@ function pricingBasisHash(lineItems) {
 async function wipeStalePositionalPricing(draft) {
   const draftOrderId = draft.id;
   if (!draftOrderId) return;
+  // A locked buy-plan draft is never priced from these fields, and a piece added to one is never stamped
+  // by hydration, so this would run (and queue the auto discount) on every update until Change product is
+  // pressed. Change product takes the lock off for one pass, and the clean-up happens then.
+  if (buyPlanLock.isRateLocked(draft.tags)) return;
+  // In that pass custom.gold_rate has just been written FOR the new line-up (buy-plan/final.js
+  // startReprice), possibly the rate locked on day 1: clearing it would price the pieces at today's rate.
+  const rateIsNew = buyPlanLock.isChangeReprice(draft.tags);
 
   const current = pricingBasisHash(draft.line_items);
   if (!current) return;   // no product lines yet — nothing to fingerprint
@@ -1425,7 +1432,8 @@ async function wipeStalePositionalPricing(draft) {
   // is here now. Everything positional points at a different product.
   const isSet  = v => { const s = String(v ?? '').trim(); return s !== '' && s !== '[]' && s !== '0'; };
   const doomed = all.filter(m =>
-    m.namespace === 'custom' && POSITIONAL_PRICING_KEYS.includes(m.key) && isSet(m.value)
+    m.namespace === 'custom' && POSITIONAL_PRICING_KEYS.includes(m.key) && isSet(m.value) &&
+    !(rateIsNew && m.key === 'gold_rate')
   );
 
   for (const mf of doomed) {
@@ -3531,7 +3539,7 @@ async function handleApplyDiscountTag(draft) {
 async function queueAutoDiamond(draft) {
   try {
     const draftOrderId = String(draft?.id || '');
-    if (!draftOrderId) return;
+    if (!draftOrderId || buyPlanLock.isRateLocked(draft.tags)) return;   // a locked plan draft takes no discount
     const base    = process.env.SHOPIFY_STORE_URL;
     const token   = await getShopifyToken();
     const headers = { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' };
