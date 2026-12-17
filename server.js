@@ -801,7 +801,9 @@ app.get('/api/serial-report', async (req, res) => {
       name:           r.resource_name || '',
       created_at:     r.created_at ? new Date(r.created_at).toLocaleDateString('en-IN') : '',
       customer:       '',   // not tracked in the ledger
-      total:          '',   // not tracked in the ledger
+      // Hand-raised documents carry their amount in the label ("KA-HSR → MH-HQ · Rs 1,25,000").
+      // A Shopify document's total lives on the draft or order, so it stays blank here.
+      total:          r.resource_type === 'manual' ? ((/\bRs ([\d,]+(?:\.\d+)?)/.exec(r.resource_name || '') || [])[1] || '').replace(/,/g, '') : '',
       document_type:  r.doc_type || '',
       state_code:     bareStore(r.store_code),
       serial_no:      r.seq != null ? String(r.seq) : '',

@@ -80,6 +80,10 @@ POST /api/serial/manual-mint
   → { "success": true, "serial_code": "DC-KAHSR-0007", "serial_no": 7, "already_held": false }
 ```
 
+The sheet asks for the document's total before it draws a number and puts it in `label`, e.g.
+`KA-HSR → MH-HQ · Rs 1,25,000`. It suggests the total printed on the form (`AMOUNT_LABELS`); staff confirm
+or correct it, and no number is drawn without one. `/api/serial-report` shows it as `total`.
+
 `reference` is an idempotency key. Send it twice and the **same** number comes back — that is what
 makes a retry after a timeout safe. The sheet writes the reference to Document Properties *before*
 it sends the request; that ordering is the whole safety property, not an implementation detail.

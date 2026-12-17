@@ -110,6 +110,13 @@ var TABS = {
 };
 
 /**
+ * Captions that mark the document's total, best first. The figure on that row is only SUGGESTED when a
+ * number is minted: staff confirm it or type the right one, so a wrong guess here cannot be recorded
+ * unseen. Add a caption if a form words its total differently.
+ */
+var AMOUNT_LABELS = ['Total Invoice Price', 'Total Invoice Value', 'Grand Total', 'Total Amount', 'Total Value', 'Total'];
+
+/**
  * PACKING SLIPS — a packing slip has NO series of its own. It travels with a delivery challan or an
  * interstore sale invoice and prints THAT document's number, so the slip and its document can never
  * disagree. The "Ships with" dropdown says which one; the number is copied from that tab once it has
@@ -180,7 +187,7 @@ function normalizeTabName_(name) {
  * duplicate declarations quietly win — is indistinguishable from a bug in the script. If Diagnose
  * does not show the version you pasted, the code you are reading is not the code that is running.
  */
-var SCRIPT_VERSION = '2026-11-11.1';
+var SCRIPT_VERSION = '2026-12-17.1';
 
 /** Script Property holding the middleware secret. Never put this in a cell. */
 var SECRET_PROP = 'SHEET_API_SECRET';
@@ -308,11 +315,18 @@ function mintThisNumber() {
   }
 
   var series = DOC_TYPES[cfg.docType].label;
+
+  // The amount goes on the ledger with the number. Without it the record says only where a document
+  // went, and nobody can tell later what it was for. A retry keeps the amount already confirmed.
+  var amount = (state.phase === 'minting' && state.amount) ? state.amount : askAmount_(ui, sheet, series);
+  if (!amount) return;
+
   var answer = ui.alert(
     'Mint a ' + series + ' number?',
     'Series:  ' + series + '  (' + cfg.docType + ')\n' +
     'Book:    ' + cfg.storeCode + ' → ' + cfg.destCode + '\n' +
-    'Tab:     ' + sheet.getName() + '\n\n' +
+    'Tab:     ' + sheet.getName() + '\n' +
+    'Amount:  ' + formatRs_(amount) + '\n\n' +
     'This takes the next number out of the ' + cfg.storeCode + ' ' + series + ' book and records it ' +
     'as used. It will no longer be available to any other document. Only do this once the form is ' +
     'being filled in for real.',
@@ -335,14 +349,14 @@ function mintThisNumber() {
     // Reuse a reference left behind by an attempt that never came back; only make a new one for a
     // genuinely new document.
     var reference = state.reference || Utilities.getUuid();
-    writeState_(sheet, { phase: 'minting', reference: reference });
+    writeState_(sheet, { phase: 'minting', reference: reference, amount: amount });
 
     var body = {
       docType:      cfg.docType,
       storeCode:    cfg.storeCode,
       deliveryCode: cfg.destCode,
       reference:    reference,
-      label:        buildLabel_(sheet, cfg)
+      label:        buildLabel_(sheet, cfg, amount)
     };
 
     var res = api_(cfg, 'POST', '/api/serial/manual-mint', body);
@@ -352,6 +366,7 @@ function mintThisNumber() {
       reference:   reference,
       serial_code: res.serial_code,
       serial_no:   res.serial_no,
+      amount:      amount,
       minted_at:   new Date().toISOString()
     });
 
@@ -361,6 +376,7 @@ function mintThisNumber() {
     cell.setValue(res.serial_code);
     cell.setFontColor('#000000').setFontStyle('normal').setFontWeight('bold');
     cell.setNote('Minted ' + stamp_() + '\n' + series + ' · ' + cfg.storeCode + ' → ' + cfg.destCode +
+                 '\nAmount ' + formatRs_(amount) +
                  '\nRecorded on the middleware ledger. Reference ' + reference);
     syncPackingSlipsQuietly_();
 
@@ -915,9 +931,66 @@ function findByLabel_(sheet, label, dir) {
   return null;
 }
 
-/** What the ledger row will say. Always the movement; the party cell, if set, adds detail. */
-function buildLabel_(sheet, cfg) {
-  var label = cfg.storeCode + ' → ' + cfg.destCode;
+/** Ask for the document's total, offering the one printed on the form. Returns 0 when cancelled. */
+function askAmount_(ui, sheet, series) {
+  var found = findAmount_(sheet);
+  var r = ui.prompt(series + ' amount',
+    (found
+      ? 'Total found on this form: ' + formatRs_(found) + '\n\nLeave the box empty and press OK to use it, or type the right total.'
+      : 'Type the total value of this document in rupees, e.g. 125000.') +
+    '\n\nIt is saved with the number, so the record shows what the document was worth.',
+    ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return 0;
+  var typed = String(r.getResponseText() || '').trim();
+  var amount = typed ? parseAmount_(typed) : found;
+  if (!amount) {
+    ui.alert('No number was drawn.\n\n' + (typed ? '"' + typed + '" is not an amount.' : 'An amount is needed.') +
+             ' Run "Mint this number" again and type the total in rupees, e.g. 125000.');
+    return 0;
+  }
+  return amount;
+}
+
+/** "Rs 1,25,000.50" / "₹125000" → 125000.5. Anything that is not plainly one positive amount → 0. */
+function parseAmount_(v) {
+  var t = String(v == null ? '' : v).replace(/₹|rs\.?|inr|[,\s]|\/-$/gi, '');
+  return /^\d+(\.\d+)?$/.test(t) ? Math.round(parseFloat(t) * 100) / 100 : 0;
+}
+
+/** Indian grouping: 125000 → "Rs 1,25,000". The server reads this text back, so keep the "Rs " form. */
+function formatRs_(n) {
+  var parts = Number(n).toFixed(2).split('.');
+  var whole = parts[0].length > 3
+    ? parts[0].slice(0, -3).replace(/\B(?=(\d{2})+$)/g, ',') + ',' + parts[0].slice(-3)
+    : parts[0];
+  return 'Rs ' + whole + (parts[1] === '00' ? '' : '.' + parts[1]);
+}
+
+/** The last figure on the lowest row carrying one of AMOUNT_LABELS, or 0. A suggestion, never final. */
+function findAmount_(sheet) {
+  var maxR = Math.min(sheet.getLastRow(), 150);
+  var maxC = Math.min(sheet.getLastColumn(), 30);
+  if (maxR < 1 || maxC < 1) return 0;
+  var values = sheet.getRange(1, 1, maxR, maxC).getDisplayValues();
+  for (var i = 0; i < AMOUNT_LABELS.length; i++) {
+    var wanted = AMOUNT_LABELS[i].toLowerCase();
+    for (var r = maxR - 1; r >= 0; r--) {
+      for (var c = 0; c < maxC; c++) {
+        var caption = String(values[r][c]).toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[:₹*]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (caption !== wanted) continue;
+        for (var k = maxC - 1; k > c; k--) {
+          var amount = parseAmount_(values[r][k]);
+          if (amount) return amount;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+/** What the ledger row will say: the movement, the amount, and the party cell if one is set. */
+function buildLabel_(sheet, cfg, amount) {
+  var label = cfg.storeCode + ' → ' + cfg.destCode + ' · ' + formatRs_(amount);
   if (!cfg.partyRef) return label;
   try {
     var party = String(sheet.getRange(cfg.partyRef).getValue() || '').trim();
@@ -1017,6 +1090,8 @@ function diagnose() {
     lines.push('               ' + cfg.resolvedBy);
     lines.push('Number cell    ' + cfg.cellRef + '   (' + cfg.cellFrom + ')');
     lines.push('Party cell     ' + (cfg.partyRef || '(none)'));
+    var total = findAmount_(sheet);
+    lines.push('Amount found   ' + (total ? formatRs_(total) + '   (staff confirm it when minting)' : 'none — staff type it when minting'));
     lines.push('Middleware     ' + cfg.baseUrl);
     lines.push('API secret     set');
     lines.push('This document  ' + state.phase +
