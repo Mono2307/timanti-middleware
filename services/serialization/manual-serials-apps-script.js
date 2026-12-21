@@ -130,7 +130,7 @@ var AMOUNT_LABELS = ['Total Invoice Price', 'Total Invoice Value', 'Grand Total'
  */
 var PACKING_SLIPS = {
   'Packing Slip': {
-    label: 'Packing Slip no.', labelDir: 'right', numberCell: 'E3',
+    label: 'Packing Slip no.', labelDir: 'right', numberCell: '',   // no caption: right of the dropdown
     toggleLabel: 'Ships with',  toggleDir: 'right', toggleCell: 'B3'
   }
 };
@@ -187,7 +187,7 @@ function normalizeTabName_(name) {
  * duplicate declarations quietly win — is indistinguishable from a bug in the script. If Diagnose
  * does not show the version you pasted, the code you are reading is not the code that is running.
  */
-var SCRIPT_VERSION = '2026-12-17.1';
+var SCRIPT_VERSION = '2026-12-21.1';
 
 /** Script Property holding the middleware secret. Never put this in a cell. */
 var SECRET_PROP = 'SHEET_API_SECRET';
@@ -219,7 +219,7 @@ function onOpen() {
     .addItem('Start a new document', 'startNewDocument')
     .addItem('Void this number', 'voidThisNumber')
     .addSeparator()
-    .addItem('Packing slip: copy the number', 'copyPackingSlipNumber')
+    .addItem('Packing slip: copy from the document', 'copyPackingSlipNumber')
     .addItem('Create the Packing Slip tab', 'createPackingSlipTab')
     .addSeparator()
     .addItem('Set the API secret', 'setApiSecret')
@@ -604,15 +604,45 @@ function resolvePackingSlip_(name) {
   return null;
 }
 
-/** Where this slip's number and "Ships with" dropdown are: caption first, configured cell second. */
-function packingSlipCells_(sheet, p) {
-  var numberRef = findByLabel_(sheet, p.label, p.labelDir) || p.numberCell;
-  var toggleRef = findByLabel_(sheet, p.toggleLabel, p.toggleDir) || p.toggleCell;
-  if (!numberRef || !toggleRef) {
-    throw new Error('tab "' + sheet.getName() + '" needs the captions "' + p.label + '" and "' +
-                    p.toggleLabel + '", or numberCell / toggleCell in PACKING_SLIPS');
+/**
+ * The dropdown text → series. Exact SHIPS_WITH key first, then by word, so "Inter Store Sale",
+ * "Interstore Sales", "AURA" or "DC" all land on the right document instead of on nothing.
+ */
+function shipsWithDocType_(choice) {
+  var c = String(choice || '').trim();
+  if (!c) return null;
+  if (SHIPS_WITH[c]) return SHIPS_WITH[c];
+  var t = c.toLowerCase().replace(/[^a-z]/g, '');
+  for (var key in SHIPS_WITH) {
+    if (SHIPS_WITH.hasOwnProperty(key) && key.toLowerCase().replace(/[^a-z]/g, '') === t) return SHIPS_WITH[key];
   }
-  return { numberRef: String(numberRef).toUpperCase(), toggleRef: String(toggleRef).toUpperCase() };
+  if (/challan|^dc/.test(t)) return 'delivery_challan';
+  if (/sale|invoice|aura|b2b/.test(t)) return 'b2b';
+  return null;
+}
+
+/** The cell just right of a (possibly merged) cell. */
+function cellRightOf_(sheet, a1) {
+  var r = sheet.getRange(a1);
+  if (r.isPartOfMerge()) {
+    var m = r.getMergedRanges();
+    if (m.length) r = m[0];
+  }
+  return sheet.getRange(r.getRow(), r.getLastColumn() + 1).getA1Notation();
+}
+
+/**
+ * Where this slip's number and "Ships with" dropdown are. The number goes beside its caption; a slip
+ * without that caption shows it right of the dropdown (the layout the KA-MH book uses).
+ */
+function packingSlipCells_(sheet, p) {
+  var toggleRef = findByLabel_(sheet, p.toggleLabel, p.toggleDir) || p.toggleCell;
+  if (!toggleRef) {
+    throw new Error('tab "' + sheet.getName() + '" needs the caption "' + p.toggleLabel + '", or toggleCell in PACKING_SLIPS');
+  }
+  var numberRef = findByLabel_(sheet, p.label, p.labelDir) || p.numberCell || cellRightOf_(sheet, toggleRef);
+  var dateRef = findByLabel_(sheet, p.dateLabel || 'Date', 'right');
+  return { numberRef: String(numberRef).toUpperCase(), toggleRef: String(toggleRef).toUpperCase(), dateRef: dateRef };
 }
 
 /** The tab in this spreadsheet that raises the given series (from TABS), or null. */
@@ -627,17 +657,125 @@ function sourceSheetFor_(docType) {
   return null;
 }
 
+// ── Item lines ──────────────────────────────────────────────────────────────────
+// The challan, the invoice and the slip each word their columns differently ("Description of Goods",
+// "Item", "Design Code", "Gross Weight (Gms)", "Value of Goods"). Columns are found by their heading,
+// never by letter, so a column added to one form does not shift what is copied.
+
+var ITEM_FIELDS = ['sku', 'desc', 'qty', 'gross', 'net', 'value'];
+
+/** Heading text → field, or ''. Order matters: "Gross Weight" must not be read as a value. */
+function itemField_(heading) {
+  var h = String(heading || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!h) return '';
+  if (/^s\.? ?no\.?$|^sr\.? ?no/.test(h)) return 'sno';
+  if (/hsn|rate|disc|stone|dia/.test(h)) return '';
+  if (/gross/.test(h)) return /value|amount|price/.test(h) ? '' : 'gross';
+  if (/^net/.test(h)) return 'net';
+  if (/qty|quantity|pcs/.test(h)) return 'qty';
+  if (/design code|sku|item id|item code/.test(h)) return 'sku';
+  if (/value|amount/.test(h)) return 'value';
+  if (/descr|particular|^item|goods/.test(h)) return 'desc';
+  return '';
+}
+
+/** Where the item table is: its heading row, the column of each field, and where it ends. */
+function itemTable_(sheet) {
+  var maxR = Math.min(sheet.getLastRow(), 80);
+  var maxC = Math.min(sheet.getLastColumn(), 20);
+  if (maxR < 1 || maxC < 1) return null;
+  var v = sheet.getRange(1, 1, maxR, maxC).getDisplayValues();
+  for (var r = 0; r < maxR; r++) {
+    var cols = {}, found = false;
+    for (var c = 0; c < maxC; c++) {
+      var f = itemField_(v[r][c]);
+      if (f === 'sno') found = true;
+      // The last "Value" column wins: an invoice shows the value before AND after discount.
+      if (f && f !== 'sno' && (!cols[f] || f === 'value')) cols[f] = c + 1;
+    }
+    if (!found || !(cols.desc || cols.value)) continue;
+    // Rows until the totals, the amount in words or the signatures.
+    var end = r + 1;
+    while (end < maxR && !/^(total|taxable|rupees|amount in words|packed by|igst|cgst|grand)/.test(
+      v[end].map(function (x) { return String(x).trim().toLowerCase(); }).filter(String).join(' '))) end++;
+    return { headRow: r + 1, firstRow: r + 2, lastRow: end, cols: cols, values: v };
+  }
+  return null;
+}
+
+/** The document's item lines, as display text. Blank rows are skipped. */
+function readItemLines_(sheet) {
+  var t = itemTable_(sheet);
+  if (!t) return [];
+  var out = [];
+  for (var r = t.firstRow; r <= t.lastRow; r++) {
+    var row = t.values[r - 1], line = {}, any = false;
+    for (var i = 0; i < ITEM_FIELDS.length; i++) {
+      var col = t.cols[ITEM_FIELDS[i]];
+      line[ITEM_FIELDS[i]] = col ? String(row[col - 1] || '').trim() : '';
+    }
+    // A heading split over two merged rows can read back as a line of its own.
+    if (t.cols.desc && line.desc && line.desc === String(t.values[t.headRow - 1][t.cols.desc - 1]).trim()) continue;
+    if (line.desc || line.sku || line.value) any = true;
+    if (any) out.push(line);
+  }
+  return out;
+}
+
+/** What is in the slip's own item rows now (S.No left out: it is pre-numbered). */
+function slipLinesNow_(sheet, t) {
+  var out = [];
+  for (var r = t.firstRow; r <= t.lastRow; r++) {
+    var row = t.values[r - 1];
+    for (var i = 0; i < ITEM_FIELDS.length; i++) {
+      var col = t.cols[ITEM_FIELDS[i]];
+      if (col) out.push(String(row[col - 1] || '').trim());
+    }
+  }
+  return out;
+}
+
+/** A number where the cell holds one, so the slip's own SUM totals keep working. */
+function cellValue_(field, text) {
+  if (field === 'value') {
+    var n = parseAmount_(text);
+    if (n) return n;
+  }
+  // Weights keep every decimal (4.854 g): parseAmount_ rounds to paise.
+  var w = String(text == null ? '' : text).replace(/[,\s]/g, '');
+  if ((field === 'gross' || field === 'net' || field === 'qty') && /^\d+(\.\d+)?$/.test(w) && parseFloat(w) > 0) return parseFloat(w);
+  return text;
+}
+
+/** Write the lines into the slip, blanking the rest of its rows. Returns how many did not fit. */
+function writeSlipLines_(sheet, t, lines) {
+  var room = t.lastRow - t.firstRow + 1;
+  for (var k = 0; k < room; k++) {
+    for (var i = 0; i < ITEM_FIELDS.length; i++) {
+      var f = ITEM_FIELDS[i], col = t.cols[f];
+      if (col) sheet.getRange(t.firstRow + k, col).setValue(k < lines.length ? cellValue_(f, lines[k][f]) : '');
+    }
+  }
+  return Math.max(0, lines.length - room);
+}
+
 /**
- * Bring one packing slip in line with its document. Returns a one-line summary.
+ * Bring one packing slip in line with its document: the number, the date it was minted, and its
+ * item lines. Returns a one-line summary.
  *
- * Reads only this spreadsheet's own state — no network, no secret — so it also runs from the
- * simple onEdit trigger the moment someone changes the "Ships with" dropdown.
+ * The slip is then finished by hand with more detail, so lines are only ever copied onto an EMPTY
+ * table, or over lines this script copied itself and nobody has touched since. Lines someone typed
+ * are never replaced from a trigger; from the menu, staff are asked first.
+ *
+ * Reads only this spreadsheet — no network, no secret — so it also runs from the simple onEdit
+ * trigger the moment someone changes the "Ships with" dropdown.
  */
-function syncPackingSlip_(sheet, p) {
+function syncPackingSlip_(sheet, p, ui) {
   var cells = packingSlipCells_(sheet, p);
   var cell = numberCell_(sheet, { cellRef: cells.numberRef });
   var choice = String(sheet.getRange(cells.toggleRef).getDisplayValue() || '').trim();
-  var docType = SHIPS_WITH[choice];
+  var docType = shipsWithDocType_(choice);
+  var prior = readState_(sheet);
 
   var show = function (value, note, bold) {
     cell.setValue(value);
@@ -645,44 +783,79 @@ function syncPackingSlip_(sheet, p) {
         .setFontWeight(bold ? 'bold' : 'normal');
     cell.setNote(note);
   };
+  // The number clears when there is nothing to copy; the lines stay, because staff may have typed them.
+  var waiting = function (note, summary) {
+    show('', note, false);
+    writeState_(sheet, { phase: 'packing-slip', serial_code: '', lines_sig: prior.lines_sig || '' });
+    return sheet.getName() + ': ' + summary;
+  };
 
   if (!docType) {
-    show('', 'Pick "Delivery Challan" or "Interstore Sale" under "' + p.toggleLabel + '". ' +
-             'The packing slip then carries that document\'s number.', false);
-    writeState_(sheet, { phase: 'packing-slip', serial_code: '' });
-    return sheet.getName() + ': choose what it ships with';
+    return waiting('Pick "Delivery Challan" or "Interstore Sale" under "' + p.toggleLabel + '". ' +
+                   'The packing slip then carries that document\'s number and lines.', 'choose what it ships with');
   }
 
   var label = DOC_TYPES[docType].label;
   var source = sourceSheetFor_(docType);
-  if (!source) {
-    show('', 'No ' + label + ' tab in this spreadsheet to copy from (see TABS at the top of the script).', false);
-    writeState_(sheet, { phase: 'packing-slip', serial_code: '' });
-    return sheet.getName() + ': no ' + label + ' tab found';
-  }
+  if (!source) return waiting('No ' + label + ' tab in this spreadsheet to copy from (see TABS at the top of the script).', 'no ' + label + ' tab found');
 
   var src = readState_(source);
   if (src.phase !== 'minted' || !src.serial_code) {
-    show('', 'Waiting for the ' + label + '. Mint its number on the "' + source.getName() + '" tab first; ' +
-             'this slip then shows the same number. A packing slip never draws a number of its own.', false);
-    writeState_(sheet, { phase: 'packing-slip', serial_code: '' });
-    return sheet.getName() + ': waiting for ' + source.getName() + ' to be minted';
+    return waiting('Waiting for the ' + label + '. Mint its number on the "' + source.getName() + '" tab first; ' +
+                   'this slip then shows the same number and its lines. A packing slip never draws a number of its own.',
+                   'waiting for ' + source.getName() + ' to be minted');
+  }
+
+  // Date: the day the document's number was minted.
+  if (cells.dateRef && src.minted_at) {
+    try { sheet.getRange(cells.dateRef).setValue(new Date(src.minted_at)); } catch (e) { /* a protected cell: leave it */ }
+  }
+
+  // Lines.
+  var linesNote = '';
+  var t = itemTable_(sheet);
+  var lines = readItemLines_(source);
+  if (!t) {
+    linesNote = 'Lines not copied: no item table (an "S.No" heading) on this slip.';
+  } else if (!lines.length) {
+    linesNote = 'No item lines on the ' + label + ' to copy.';
+  } else {
+    var now = slipLinesNow_(sheet, t);
+    var sig = JSON.stringify(now);
+    var empty = now.join('') === '';
+    var ours = prior.lines_sig && prior.lines_sig === sig;
+    var newDoc = prior.serial_code !== src.serial_code;
+    var copy = empty || (ours && newDoc);
+    if (!copy && ui) {
+      copy = ui.alert('Replace the lines on the packing slip?',
+        'The slip already has item lines' + (ours ? ' copied from ' + prior.serial_code : ' typed by hand') + '.\n\n' +
+        'Replace them with the ' + lines.length + ' line(s) of ' + src.serial_code + '?', ui.ButtonSet.YES_NO) === ui.Button.YES;
+    }
+    if (copy) {
+      var spill = writeSlipLines_(sheet, t, lines);
+      linesNote = 'Copied ' + lines.length + ' line(s) from the ' + label + '.' +
+                  (spill ? ' ' + spill + ' did not fit: add rows above the totals and copy again.' : '');
+      sig = JSON.stringify(slipLinesNow_(sheet, itemTable_(sheet)));
+    } else {
+      linesNote = 'Lines left as they are: the slip already has lines. To copy the ' + label + '\'s lines, ' +
+                  'clear them, or run "🔢 Serial → Packing slip: copy from the document".';
+    }
   }
 
   show(src.serial_code, 'Same number as the ' + label + ' on the "' + source.getName() + '" tab' +
        (src.minted_at ? ' (minted ' + Utilities.formatDate(new Date(src.minted_at), TZ, 'dd MMM yyyy HH:mm') + ')' : '') +
-       '.\nCopied ' + stamp_() + '. A packing slip never draws a number of its own.', true);
-  writeState_(sheet, { phase: 'packing-slip', serial_code: src.serial_code, from: source.getName() });
-  return sheet.getName() + ' → ' + src.serial_code + ' (from ' + source.getName() + ')';
+       '.\n' + linesNote + '\nCopied ' + stamp_() + '. A packing slip never draws a number of its own.', true);
+  writeState_(sheet, { phase: 'packing-slip', serial_code: src.serial_code, from: source.getName(), lines_sig: sig || prior.lines_sig || '' });
+  return sheet.getName() + ' → ' + src.serial_code + ' (from ' + source.getName() + '). ' + linesNote;
 }
 
 /** Every packing slip tab in this spreadsheet. Returns their summaries. */
-function syncPackingSlips_() {
+function syncPackingSlips_(ui) {
   var out = [];
   var sheets = SpreadsheetApp.getActive().getSheets();
   for (var i = 0; i < sheets.length; i++) {
     var p = resolvePackingSlip_(sheets[i].getName());
-    if (p) out.push(syncPackingSlip_(sheets[i], p));
+    if (p) out.push(syncPackingSlip_(sheets[i], p, ui));
   }
   return out;
 }
@@ -692,11 +865,11 @@ function syncPackingSlipsQuietly_() {
   try { syncPackingSlips_(); } catch (e) { /* the slip says what is wrong when next synced */ }
 }
 
-/** Menu: copy the number now and say what happened. */
+/** Menu: copy the number, date and lines now, and say what happened. Asks before replacing lines. */
 function copyPackingSlipNumber() {
   var ui = SpreadsheetApp.getUi();
   try {
-    var r = syncPackingSlips_();
+    var r = syncPackingSlips_(ui);
     ui.alert('Packing slip', r.length ? r.join('\n') :
       'No packing slip tab found. Run "Create the Packing Slip tab", or add your tab to PACKING_SLIPS.',
       ui.ButtonSet.OK);
@@ -705,7 +878,7 @@ function copyPackingSlipNumber() {
   }
 }
 
-/** Simple trigger: changing the "Ships with" dropdown re-copies the number straight away. */
+/** Simple trigger: changing the "Ships with" dropdown re-copies straight away (never replaces typed lines). */
 function onEdit(e) {
   try {
     if (!e || !e.range) return;
@@ -715,7 +888,7 @@ function onEdit(e) {
     var cells = packingSlipCells_(sheet, p);
     if (e.range.getA1Notation().toUpperCase() !== cells.toggleRef) return;
     syncPackingSlip_(sheet, p);
-  } catch (err) { /* menu "Packing slip: copy the number" reports the problem */ }
+  } catch (err) { /* menu "Packing slip: copy from the document" reports the problem */ }
 }
 
 /**
@@ -739,10 +912,10 @@ function createPackingSlipTab() {
   var toLines   = STORE_ADDRESSES[to]   || [to];
 
   var sh = ss.insertSheet(name);
-  sh.setColumnWidths(1, 6, 120);
+  sh.setColumnWidths(1, 7, 120);
   sh.setColumnWidth(3, 220);
 
-  sh.getRange('A1:F1').merge().setValue('PACKING SLIP')
+  sh.getRange('A1:G1').merge().setValue('PACKING SLIP')
     .setFontSize(16).setFontWeight('bold').setHorizontalAlignment('center');
 
   sh.getRange('A3').setValue(p.toggleLabel).setFontWeight('bold');
@@ -759,14 +932,15 @@ function createPackingSlipTab() {
     if (toLines[i])   sh.getRange(7 + i, 4, 1, 3).merge().setValue(toLines[i]).setWrap(true);
   }
 
-  var head = ['S.No', 'SKU', 'Description', 'Qty', 'Gross wt (g)', 'Net wt (g)'];
-  sh.getRange(11, 1, 1, 6).setValues([head]).setFontWeight('bold').setBackground('#f0f0f0');
+  var head = ['S.No', 'SKU', 'Description', 'Qty', 'Gross wt (g)', 'Net wt (g)', 'Value (INR)'];
+  sh.getRange(11, 1, 1, 7).setValues([head]).setFontWeight('bold').setBackground('#f0f0f0');
   for (var r = 0; r < 20; r++) sh.getRange(12 + r, 1).setValue(r + 1);
-  sh.getRange(11, 1, 21, 6).setBorder(true, true, true, true, true, true);
+  sh.getRange(11, 1, 21, 7).setBorder(true, true, true, true, true, true);
   sh.getRange(32, 3).setValue('Total').setFontWeight('bold');
   sh.getRange(32, 4).setFormula('=SUM(D12:D31)');
   sh.getRange(32, 5).setFormula('=SUM(E12:E31)');
   sh.getRange(32, 6).setFormula('=SUM(F12:F31)');
+  sh.getRange(32, 7).setFormula('=SUM(G12:G31)');
 
   sh.getRange('A35').setValue('Packed by').setFontWeight('bold');
   sh.getRange('C35').setValue('Checked by').setFontWeight('bold');
@@ -832,7 +1006,7 @@ function resolveTab_(name) {
   if (resolvePackingSlip_(name)) {
     throw new Error('tab "' + name + '" is a packing slip. It never draws a number: it copies the ' +
       'number of the document it ships with. Mint on the Delivery Challan or Interstore Sale tab, then ' +
-      'run "🔢 Serial → Packing slip: copy the number".');
+      'run "🔢 Serial → Packing slip: copy from the document".');
   }
 
   for (var key in TABS) {

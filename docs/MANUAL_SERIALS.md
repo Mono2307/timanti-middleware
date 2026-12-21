@@ -46,20 +46,24 @@ Nothing else. `customer_order`, `customer_service` and `free_service` are B2C ta
 from Shopify at conversion and nowhere else; the server rejects any attempt to draw one from a
 sheet, because a second issuer would put the whole series in doubt.
 
-### Packing slips carry their document's number
+### Packing slips carry their document's number, date and lines
 
 A packing slip has no series of its own. It ships with a delivery challan or an interstore sale invoice
 and prints **that** document's number, so the two can never disagree.
 
-- **🔢 Serial → Create the Packing Slip tab** builds a printable tab: *Ships with* dropdown (B3),
-  *Packing Slip no.* (E3), From / To from this book's `STORE_CODE` / `DEST_CODE`, an item table and
-  sign-off line. A hand-made layout works too if it carries the captions "Ships with" and
-  "Packing Slip no." (see `PACKING_SLIPS`).
-- Pick *Delivery Challan* or *Interstore Sale*. Once that tab is minted, the slip shows the same number
-  in bold. Until then it is blank with a note saying what it is waiting for.
-- It follows the document: minting, *Start a new document* and *Void* on the source tab re-sync it, and
-  so does changing the dropdown.
-- It never draws a number. *Mint* and *Void* refuse to run on a packing slip tab.
+- **Ships with** dropdown: *Delivery Challan* or *Interstore Sale* (read by its words, so "Inter Store Sale",
+  "AURA" or "DC" work too). Changing it copies straight away.
+- **Number:** beside the "Packing Slip no." caption, or, on a slip without that caption, right of the dropdown
+  (the KA-MH book's layout).
+- **Date:** the day the document's number was minted, into the cell right of "Date".
+- **Lines:** the document's item rows, matched by column heading (Description / Item, Design Code / SKU, Qty,
+  Gross and Net weight, Value; the invoice's value after discount). They are copied only onto an **empty**
+  item table, or over lines the script copied itself and nobody has edited since. The slip is then finished by
+  hand with more detail, and the dropdown never replaces typed lines. **🔢 Serial → Packing slip: copy from
+  the document** asks before replacing them.
+- A document not yet minted clears the number and keeps the lines.
+- *Mint* and *Void* refuse to run on a packing slip tab. **🔢 Serial → Create the Packing Slip tab** builds one
+  (with a Value column).
 
 ---
 
