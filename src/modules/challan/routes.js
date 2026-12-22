@@ -308,4 +308,4 @@ function register(app, ctx) {
   });
 }
 
-module.exports = { register, missingForMake, STORES };
+module.exports = { register, missingForMake, STORES, requireStaffSession };

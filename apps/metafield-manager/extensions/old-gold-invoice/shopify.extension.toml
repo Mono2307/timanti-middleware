@@ -1,0 +1,16 @@
+api_version = "2026-01"
+
+[[extensions]]
+name = "t:name"
+handle = "old-gold-invoice"
+uid = "2f0bed17-98f7-6844-1f9b-6170dadbe7b6b0cbf905"
+type = "ui_extension"
+
+# Admin action: "Old gold invoice" under More actions on an ORDER. Raises the B2B old-gold invoice
+# (KA-HSR → MH-HQ, AURA- number, HSN 710812, 3% GST on top) for the old gold this retail order took
+# in: one invoice per order. The form starts from the order's old-gold purity, weight and value, and
+# every figure can be typed over. Talks to the middleware: src/modules/old-gold/routes.js.
+# The same form opens from a draft: extensions/old-gold-invoice-draft (keep the two .jsx files equal).
+[[extensions.targeting]]
+module = "./src/OldGoldInvoice.jsx"
+target = "admin.order-details.action.render"

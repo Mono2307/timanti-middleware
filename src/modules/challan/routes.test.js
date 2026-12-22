@@ -17,6 +17,7 @@ serialization.mintSerial = async (_d, { docType, storeCode, resourceId }) => {
   state.ledger.push(row); return row;
 };
 serialization.cancelSerial = async (_d, { docType }) => { state.ledger.find(r => r.doc_type === docType).status = 'cancelled'; };
+serialization.saveSerialDetails = async () => ({ saved: true });   // no ledger write from a test
 
 const supabase = { from: () => ({ select: () => ({ in: () => ({ eq: async (_c, id) => ({ data: state.ledger.filter(r => r.resource_id === id) }) }) }) }) };
 const challan = {

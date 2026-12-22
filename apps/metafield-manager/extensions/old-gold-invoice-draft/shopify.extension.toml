@@ -1,0 +1,14 @@
+api_version = "2026-01"
+
+[[extensions]]
+name = "t:name"
+handle = "old-gold-invoice-draft"
+uid = "1f060a60-d3d6-1b06-7830-2e95388678d2f33b3f53"
+type = "ui_extension"
+
+# Admin action: "Old gold invoice" under More actions on a DRAFT order. Until the draft converts it
+# only says so; once converted it opens the order's old-gold invoice. Same form as
+# extensions/old-gold-invoice (keep the two .jsx files equal). Middleware: src/modules/old-gold/routes.js.
+[[extensions.targeting]]
+module = "./src/OldGoldInvoice.jsx"
+target = "admin.draft-order-details.action.render"
