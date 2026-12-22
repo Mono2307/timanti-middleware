@@ -634,9 +634,14 @@ function refundTimelineBox() {
     </table>`;
 }
 
+// `items` (optional): [{ title, amount }] — which pieces this refund was for. Sent by the Partial
+// refund action on an ORDER (src/modules/payments/partial_refund.js), where nothing was returned but
+// the money is tied to specific pieces. Draft refunds pass none and print exactly as before.
+// `reference` (optional): the gateway / UTR reference the customer can quote to their bank.
 function buildDraftRefundHtml({
   draftRef, customerName, refundAmount, refundMode,
   amountPaid, amountRefunded, amountPending, isFullRefund,
+  items = null, reference = '',
 }) {
   const body = isFullRefund
     ? `Hi <strong>${esc(customerName || 'there')}</strong>, we&rsquo;ve returned your payment in full. Nothing further is due, and your order will not proceed.`
@@ -660,7 +665,10 @@ function buildDraftRefundHtml({
         storeLinkHtml: storeLink('Visit our online store', SITE_URL),
       })
     + section(
-        refundAmountBox({ amount: refundAmount, method: refundMode })
+        refundAmountBox({ amount: refundAmount, method: [refundMode, reference && `Ref ${reference}`].filter(Boolean).join(' · ') })
+        + (items && items.length
+          ? h3('Refund for') + summary(items.map(i => ({ label: i.title, value: money(i.amount), tone: 'refund' })))
+          : '')
         + refundTimelineBox()
         + h3('Payment summary')
         + summary(rows)

@@ -33,6 +33,8 @@ function getMetafieldType(key) {
   if (/^installment_[1-9]\d*_date$/.test(key))  return 'date';
   if (/^refund_[1-9]\d*_value$/.test(key))      return 'number_decimal';
   if (/^refund_[1-9]\d*_date$/.test(key))       return 'date';
+  // Which pieces a refund leg was for (Partial refund action) — a list, so JSON, never text.
+  if (/^refund_[1-9]\d*_items$/.test(key))      return 'json';
   if (key === 'amount_paid' || key === 'amount_paid_final' || key === 'amount_pending' ||
       key === 'exchange_note_value' || key === 'voucher_value' || key === 'amount_to_be_collected' ||
       key === 'old_gold_value' || key === 'old_gold_weight' || key === 'old_gold_purity' ||

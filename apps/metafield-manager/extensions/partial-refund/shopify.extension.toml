@@ -1,0 +1,17 @@
+api_version = "2026-01"
+
+[[extensions]]
+name = "t:name"
+handle = "partial-refund"
+uid = "29cf3da4-419a-d90e-6c26-9f649474fcf5f219bbb5"
+type = "ui_extension"
+
+# Admin action: "Partial refund" under More actions on an ORDER. Staff pick the pieces and the amount
+# for each, the mode, the gateway/UTR reference and the date. Saves our refund leg (custom.refund_N_*
+# plus which piece got what), records it in Shopify with notify OFF and no line items (manual gateway
+# only, so no money moves), and sends our refund email listing the pieces. Use it INSTEAD of Shopify's
+# Refund button, after the money has gone back at the gateway. Middleware:
+# src/modules/payments/partial_refund.js.
+[[extensions.targeting]]
+module = "./src/PartialRefund.jsx"
+target = "admin.order-details.action.render"

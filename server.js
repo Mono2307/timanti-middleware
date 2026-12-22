@@ -5306,6 +5306,7 @@ require('./src/modules/reporting/routes').register(app, ctx);
 require('./src/modules/serialization/routes').register(app, ctx);
 require('./src/modules/challan/routes').register(app, ctx);
 require('./src/modules/old-gold/routes').register(app, ctx);
+require('./src/modules/payments/partial_refund').register(app, ctx);
 require('./src/modules/procurement/routes').register(app, ctx);
 const admin = require('./src/modules/admin/routes');
 admin.register(app, ctx);
