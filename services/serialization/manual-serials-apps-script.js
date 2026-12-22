@@ -187,7 +187,7 @@ function normalizeTabName_(name) {
  * duplicate declarations quietly win — is indistinguishable from a bug in the script. If Diagnose
  * does not show the version you pasted, the code you are reading is not the code that is running.
  */
-var SCRIPT_VERSION = '2026-12-21.1';
+var SCRIPT_VERSION = '2026-12-22.1';
 
 /** Script Property holding the middleware secret. Never put this in a cell. */
 var SECRET_PROP = 'SHEET_API_SECRET';
@@ -356,7 +356,11 @@ function mintThisNumber() {
       storeCode:    cfg.storeCode,
       deliveryCode: cfg.destCode,
       reference:    reference,
-      label:        buildLabel_(sheet, cfg, amount)
+      label:        buildLabel_(sheet, cfg, amount),
+      // The figures as real ledger fields (server migration 004), not only inside the label.
+      amount:       amount,
+      party:        partyOf_(sheet, cfg),
+      items:        itemsForLedger_(sheet)
     };
 
     var res = api_(cfg, 'POST', '/api/serial/manual-mint', body);
@@ -1165,12 +1169,26 @@ function findAmount_(sheet) {
 /** What the ledger row will say: the movement, the amount, and the party cell if one is set. */
 function buildLabel_(sheet, cfg, amount) {
   var label = cfg.storeCode + ' → ' + cfg.destCode + ' · ' + formatRs_(amount);
-  if (!cfg.partyRef) return label;
+  var party = partyOf_(sheet, cfg);
+  return party ? (label + ' · ' + party) : label;
+}
+
+/** The party cell's text, or '' when the tab has none. */
+function partyOf_(sheet, cfg) {
+  if (!cfg.partyRef) return '';
   try {
-    var party = String(sheet.getRange(cfg.partyRef).getValue() || '').trim();
-    return party ? (label + ' · ' + party) : label;
+    return String(sheet.getRange(cfg.partyRef).getValue() || '').trim();
   } catch (e) {
-    return label;
+    return '';
+  }
+}
+
+/** The document's item lines for the ledger. A layout the reader cannot follow sends none, never fails the mint. */
+function itemsForLedger_(sheet) {
+  try {
+    return readItemLines_(sheet).slice(0, 100);
+  } catch (e) {
+    return [];
   }
 }
 

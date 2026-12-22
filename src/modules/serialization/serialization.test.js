@@ -133,6 +133,41 @@ at('a preview taken before someone else mints is stale, not authoritative', asyn
   assert.notStrictEqual(second.code, b.next_code);
 });
 
+// ─── document details (migration 004) ───
+const { normalizeDetails, saveSerialDetails } = require('./index');
+
+at('details: sheet text is parsed, weights keep their decimals, the amount is summed from the lines', async () => {
+  const d = normalizeDetails({
+    items: [{ sku: 'R-1', desc: 'Ring', qty: '1', gross: '4.854', net: '3.9', value: 'Rs 1,25,000' },
+            { desc: 'Chain', value: '₹25,000.50' }, { sku: '', desc: '', value: '' }],
+    from: 'KA-HSR', to: 'MH-HQ', party: 'Timanti HQ', source: 'sheet',
+  });
+  assert.strictEqual(d.amount, 150000.5);
+  assert.strictEqual(d.items.length, 2);               // the blank row is dropped
+  assert.strictEqual(d.items[0].gross, 4.854);
+  assert.strictEqual(d.from_code, 'KA-HSR');
+  assert.strictEqual(d.details_source, 'sheet');
+});
+
+at('details: a typed amount wins over the line sum; nothing given is never written as null', async () => {
+  const d = normalizeDetails({ amount: '3,00,000', items: [{ desc: 'x', value: 1 }] });
+  assert.strictEqual(d.amount, 300000);
+  assert.ok(!('party' in d) && !('taxable_value' in d));
+  assert.strictEqual(normalizeDetails({ taxable: 1000, gst: 30 }).amount, 1030);
+});
+
+at('details: a missing column (migration not run) is logged, never thrown', async () => {
+  const deps = { supabase: { from: () => {
+    const q = { update: () => q, eq: () => q, select: async () => ({ error: { message: 'column "amount" does not exist' } }) };
+    return q;
+  } } };
+  const warn = console.warn; console.warn = () => {};
+  try {
+    const r = await saveSerialDetails(deps, { docType: 'b2b', resourceId: 'manual:b2b:x' }, { amount: 5 });
+    assert.strictEqual(r.saved, false);
+  } finally { console.warn = warn; }
+});
+
 Promise.all(pending)
   .then(() => console.log('\n  ' + n + ' assertions passed\n'))
   .catch((err) => { console.error('\n  FAILED: ' + err.message + '\n'); process.exit(1); });

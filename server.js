@@ -801,9 +801,10 @@ app.get('/api/serial-report', async (req, res) => {
       name:           r.resource_name || '',
       created_at:     r.created_at ? new Date(r.created_at).toLocaleDateString('en-IN') : '',
       customer:       '',   // not tracked in the ledger
-      // Hand-raised documents carry their amount in the label ("KA-HSR → MH-HQ · Rs 1,25,000").
-      // A Shopify document's total lives on the draft or order, so it stays blank here.
-      total:          r.resource_type === 'manual' ? ((/\bRs ([\d,]+(?:\.\d+)?)/.exec(r.resource_name || '') || [])[1] || '').replace(/,/g, '') : '',
+      // The amount field (migration 004) when it is filled. Older hand-raised rows carry their amount
+      // only in the label ("KA-HSR → MH-HQ · Rs 1,25,000"), so that is the fallback.
+      total:          r.amount != null ? String(r.amount)
+                    : r.resource_type === 'manual' ? ((/\bRs ([\d,]+(?:\.\d+)?)/.exec(r.resource_name || '') || [])[1] || '').replace(/,/g, '') : '',
       document_type:  r.doc_type || '',
       state_code:     bareStore(r.store_code),
       serial_no:      r.seq != null ? String(r.seq) : '',
@@ -811,10 +812,19 @@ app.get('/api/serial-report', async (req, res) => {
       serial_display: r.serial_code || '',
       status:         r.status || '',
       cancelled_at:   r.cancelled_at ? new Date(r.cancelled_at).toLocaleDateString('en-IN') : '',
+      taxable_value:  r.taxable_value != null ? String(r.taxable_value) : '',
+      gst_amount:     r.gst_amount != null ? String(r.gst_amount) : '',
+      from_code:      r.from_code || '',
+      to_code:        r.to_code || '',
+      party:          r.party || '',
+      // One readable cell: "SKU desc ×qty Rs value; …" — the full list stays in the ledger's items.
+      items:          Array.isArray(r.items) ? r.items.map(i => [i.sku, i.desc, i.qty != null && `×${i.qty}`, i.value != null && `Rs ${i.value}`].filter(Boolean).join(' ')).join('; ') : '',
+      item_count:     Array.isArray(r.items) ? String(r.items.length) : '',
     }));
 
     if ((req.query.format || 'json').toLowerCase() === 'csv') {
-      const cols = ['resource','name','created_at','customer','total','document_type','state_code','serial_no','serial_code','serial_display','status','cancelled_at'];
+      const cols = ['resource','name','created_at','customer','total','document_type','state_code','serial_no','serial_code','serial_display','status','cancelled_at',
+                    'taxable_value','gst_amount','from_code','to_code','party','item_count','items'];
       const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
       const csv = [cols.join(','), ...rows.map(r => cols.map(c => escape(r[c])).join(','))].join('\r\n');
       res.setHeader('Content-Type', 'text/csv');
@@ -2347,9 +2357,10 @@ async function computeChallanReprice(draft, token, { gst = false } = {}) {
       properties: updatedProps,
     });
     preview.push({
-      title: item.title, quantity: item.quantity || 1,
+      title: item.title, sku: item.sku || '', quantity: item.quantity || 1,
       current: +(parseFloat(item.price || 0) * (item.quantity || 1)).toFixed(2),
       challan: +finalValue.toFixed(2),
+      charged: +(+charged).toFixed(2),   // = challan, plus the 3% on a B2B sale
     });
   }
 

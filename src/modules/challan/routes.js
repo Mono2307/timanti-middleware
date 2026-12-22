@@ -250,6 +250,17 @@ function register(app, ctx) {
       if (!tags.includes(doc.issuedTag)) {
         const r = await challan.applyChallanReprice(draft, [...tags, doc.issuedTag].join(', '), undefined, { gst: doc.gst });
         preview = r.preview;
+        // 4. What the number was for (migration 004): the lines exactly as priced. Best-effort.
+        const lines = preview || [];
+        const taxable = lines.reduce((t, l) => t + (l.challan || 0), 0);
+        const amount  = lines.reduce((t, l) => t + (l.charged ?? l.challan ?? 0), 0);
+        await serialization.saveSerialDetails(SERIAL_DEPS(), { docType: doc.docType, resourceId: id }, {
+          amount, taxable, gst: doc.gst ? amount - taxable : 0,
+          from: origin, to: shipOutside ? 'customer' : deliveryCode,
+          party: [gstin && `GSTIN ${gstin}`, address && address.name].filter(Boolean).join(' · ') || null,
+          items: lines.map(l => ({ sku: l.sku, desc: l.title, qty: l.quantity, value: l.charged ?? l.challan })),
+          source: doc.kind,
+        });
       }
       return res.json({ ok: true, kind: doc.kind, number, priced: true, preview });
     } catch (e) {

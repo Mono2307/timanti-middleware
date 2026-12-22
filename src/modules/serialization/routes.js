@@ -918,6 +918,9 @@ const manualResourceId = (docType, reference) => `manual:${docType}:${reference}
 //              whole reason a retry is safe.
 //   label      free text recorded on the ledger row (party name, form number), so the ledger can be
 //              read back later by a human rather than by resource id.
+//   amount, taxable, gst, party, items: [{sku, desc, qty, gross, net, value}]
+//              the document's figures and item lines (migration 004). Optional, and saved on a retry
+//              too: the same reference is the same document, so its latest figures are the true ones.
 app.post('/api/serial/manual-mint', requireSheet, async (req, res) => {
   try {
     const b         = req.body || {};
@@ -941,6 +944,11 @@ app.post('/api/serial/manual-mint', requireSheet, async (req, res) => {
       resourceName: b.label ? String(b.label).slice(0, 200) : null,
     });
 
+    const details = await serialization.saveSerialDetails(SERIAL_DEPS(),
+      { docType, resourceId: manualResourceId(docType, reference) },
+      { amount: b.amount, taxable: b.taxable, gst: b.gst, party: b.party, items: b.items,
+        from: storeCode, to: b.deliveryCode || null, source: 'sheet' });
+
     // minted === false means this reference already held a number — a retry, not a second document.
     const held = r.minted === false;
     console.log(`[serial] manual ${docType} ${storeCode} → ${r.serial_code}${held ? ' (already held by this reference, returned as-is)' : ''}`);
@@ -952,6 +960,7 @@ app.post('/api/serial/manual-mint', requireSheet, async (req, res) => {
       serial_no:    r.seq,
       serial_code:  r.serial_code,
       reference,
+      details_saved: details.saved,
     });
   } catch (err) {
     console.error('[serial] manual-mint failed:', err.message);

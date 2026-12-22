@@ -576,6 +576,71 @@ async function cancelSerial(deps, { docType, resourceId, seq, serialCode }) {
   return data;
 }
 
+// ─── document details (migration 004) ────────────────────────────────────────
+// What a numbered document was FOR: its amount, tax, from/to, party and item lines. Written after the
+// number is drawn (a Shopify challan is only priced after its mint), and again whenever the source
+// re-sends them, so a re-issue or a corrected sheet never leaves stale figures behind.
+//
+// Best-effort by design: until migration 004 runs the columns do not exist, and a missing detail must
+// never fail the document that was just numbered. It logs and returns { saved: false }.
+const num2 = (v) => {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/rs\.?|₹|,|\s/gi, ''));
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+};
+const numW = (v) => {   // weights and quantities keep their decimals (4.854 g must not become 4.85)
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/,/g, ''));
+  return Number.isFinite(n) ? n : null;
+};
+const txt = (v, max) => { const s = v == null ? '' : String(v).trim(); return s ? s.slice(0, max) : null; };
+
+function normalizeDetails(d = {}) {
+  const items = Array.isArray(d.items) ? d.items.slice(0, 100).map(it => ({
+    sku:   txt(it.sku, 80),
+    desc:  txt(it.desc ?? it.title, 200),
+    qty:   numW(it.qty ?? it.quantity),
+    gross: numW(it.gross),
+    net:   numW(it.net),
+    value: num2(it.value),
+  })).filter(it => it.sku || it.desc || it.value != null) : null;
+
+  let amount = num2(d.amount), taxable = num2(d.taxable_value ?? d.taxable), gst = num2(d.gst_amount ?? d.gst);
+  if (amount == null && items && items.length && items.every(i => i.value != null)) {
+    amount = Math.round(items.reduce((s, i) => s + i.value, 0) * 100) / 100;
+  }
+  if (amount == null && taxable != null) amount = Math.round((taxable + (gst || 0)) * 100) / 100;
+
+  const out = {
+    amount, taxable_value: taxable, gst_amount: gst,
+    from_code: txt(d.from_code ?? d.from, 20), to_code: txt(d.to_code ?? d.to, 20),
+    party: txt(d.party, 200), items: items && items.length ? items : null,
+    details_source: txt(d.source ?? d.details_source, 20),
+  };
+  // Only what was actually given: a later partial call (e.g. the amount alone) must not wipe items.
+  for (const k of Object.keys(out)) if (out[k] == null) delete out[k];
+  return out;
+}
+
+async function saveSerialDetails(deps, { docType, resourceId, serialCode }, details) {
+  const patch = normalizeDetails(details);
+  if (!Object.keys(patch).length) return { saved: false, reason: 'nothing to save' };
+  patch.details_at = new Date().toISOString();
+  try {
+    let q = deps.supabase.from('serial_ledger').update(patch);
+    if (resourceId != null) q = q.eq('doc_type', docType).eq('resource_id', String(resourceId));
+    else if (serialCode)    q = q.eq('serial_code', serialCode);
+    else return { saved: false, reason: 'no row key' };
+    const { data, error } = await q.select('id');
+    if (error) throw new Error(error.message);
+    return { saved: !!(data && data.length), patch };
+  } catch (e) {
+    console.warn(`[serial] details not saved for ${docType} ${resourceId || serialCode}: ${e.message}` +
+      (/column/i.test(e.message) ? ' — run migration 004_ledger_details.sql' : ''));
+    return { saved: false, reason: e.message };
+  }
+}
+
 module.exports = {
   DEFAULT_REGISTRY,
   SERIAL_KEYS,
@@ -591,6 +656,8 @@ module.exports = {
   stampSerial,
   allocateAndStamp,
   mintSerial,
+  saveSerialDetails,
+  normalizeDetails,
   cancelSerial,
   withRetry,
 };

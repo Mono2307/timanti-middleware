@@ -112,7 +112,8 @@ const REPORTS = {
       { label: 'To (opt)',       param: 'to' },
     ],
     cols: ['resource','name','created_at','customer','total','document_type','state_code',
-           'serial_no','serial_code','serial_display','status','cancelled_at'],
+           'serial_no','serial_code','serial_display','status','cancelled_at',
+           'taxable_value','gst_amount','from_code','to_code','party','item_count','items'],
   },
   counters: {
     tab: 'Counters', endpoint: '/api/serial-counters',
