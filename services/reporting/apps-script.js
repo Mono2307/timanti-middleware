@@ -8,7 +8,8 @@
  * Reports:
  *   Sales          GET /api/sales-report      — stitched line-item sales (drafts + orders), GST columns
  *   Adjustments    GET /api/adjustment-report — per-order sales/adjustment breakdown, GST columns
- *   Payment Recon  GET /api/recon             — bank↔order payment reconciliation (Pine/GoKwik)
+ *   Payment Recon  POST /api/recon            — Pine/GoKwik payments ↔ recorded instalments. Also fills
+ *                                               Recon Checks, Refunds and Payouts. See RECON_PROCESS.md.
  *   Credit Ledger  GET /api/recon-ledger      — voucher/exchange-note/advance/refund lifecycle
  *                                               (summary/outstanding/tieout/detail). Put `refund` in
  *                                               the Type filter to see refunds alone; that view has no
@@ -62,7 +63,7 @@ const REPORTS = {
            // Totals, to the right of the legs they are computed from. amount_paid is GROSS collected
            // and amount_refunded what went back; net_collected is the figure to sum for a collections
            // total. All three ride along so a refund can be reconciled against the legs.
-           'amount_paid','amount_refunded','net_collected','amount_pending','net_to_collect',
+           'amount_paid','amount_refunded','refund_settled','refund_check','net_collected','amount_pending','net_to_collect',
            'payment_mode','installments',
            // Buy plan standing — same wording as the Buy Plan Tracker sheet.
            'plan_status','plan_installments','plan_total','plan_paid','plan_balance',
@@ -80,17 +81,16 @@ const REPORTS = {
            // own column so the existing totals keep meaning exactly what they meant before.
            // document_state is only populated on refund rows whose draft never became an order.
            'exchange_note_value','old_gold_value','advance','amount_to_be_collected','amount_paid','total_price',
-           'refund_value','document_state','instruments_issued','instruments_redeemed'],
+           'refund_value','refund_settled','refund_check','document_state','instruments_issued','instruments_redeemed'],
   },
   recon: {
     tab: 'Payment Recon', endpoint: '/api/recon', extraQp: 'format=json',
-    // Put the gateway/Shopify exports in a Drive folder and paste its ID in B1. The script
-    // uploads whatever is in that folder and the server reconciles those files directly, so
-    // refreshing the month is a file drop — no commit, no deploy. Leave B1 blank to fall
-    // back to the CSVs baked into the server image (which only change on a deploy).
-    driveUpload: true,
+    // B1 is the PARENT folder: it holds one folder per month ("2026-11"), each with that month's four
+    // gateway exports. Run by runRecon_, not generate_.
     filters: [
-      { label: 'Drive folder ID (blank = server copy)', param: 'folderId' },
+      { label: 'Drive folder ID', param: 'folderId' },
+      { label: 'Test customers to ignore (comma separated)', param: 'ignore' },
+      { label: 'Last run', param: 'status' },
     ],
   },
   ledger: {
@@ -135,12 +135,16 @@ function onOpen() {
     .addItem('Credit Ledger', 'reportLedger')
     .addItem('Serial', 'reportSerial')
     .addItem('Counters', 'reportCounters')
+    .addSeparator()
+    .addItem('Recon: set the API secret', 'setReconSecret')
+    .addItem('Recon: run every morning', 'installReconDaily')
     .addToUi();
 }
 
 function reportSales()       { generate_('sales'); }
 function reportAdjustments() { generate_('adjustments'); }
-function reportRecon()       { generate_('recon'); }
+function reportRecon()       { runRecon_(true); }
+function reconDaily()        { runRecon_(false); }   // the time trigger
 function reportLedger()      { generate_('ledger'); }
 function reportSerial()      { generate_('serial'); }
 function reportCounters()    { generate_('counters'); }
@@ -153,19 +157,136 @@ function fmtDate_(v) {
   return String(v).trim();
 }
 
-// Read every .csv/.xlsx in a Drive folder as base64, for POST /api/recon. Uses your own
-// Drive access — no service account or extra credentials to configure.
-function readDriveFiles_(folderId) {
+// ── Payment recon ────────────────────────────────────────────────────────────
+// Reads the folder, sends the files, writes four tabs. The accountant corrects a link by typing in the
+// OrderRef column: "#1078", "#1067 + #1070", UNLINKED, or AUTO to hand it back. Typing OK in Review
+// confirms a link. Both are picked up on the next run and kept from then on.
+
+var RECON_FILE = /(all transactions|mpr|transaction-report|settlement_v2).*\.(csv|xlsx)$/i;
+
+// The parent folder's own files plus one level of month folders. Pine downloads as a .zip: opened here.
+function readReconFiles_(folderId) {
   const out = [];
-  const folder = DriveApp.getFolderById(String(folderId).trim());
-  const it = folder.getFiles();
-  while (it.hasNext()) {
-    const f = it.next();
-    const name = f.getName();
-    if (!/\.(csv|xlsx)$/i.test(name)) continue;
-    out.push({ name: name, contentBase64: Utilities.base64Encode(f.getBlob().getBytes()) });
+  const add = function (prefix, folder) {
+    const it = folder.getFiles();
+    while (it.hasNext()) {
+      const f = it.next();
+      const blobs = /\.zip$/i.test(f.getName()) ? Utilities.unzip(f.getBlob().setContentType('application/zip')) : [f.getBlob().setName(f.getName())];
+      blobs.forEach(function (b) {
+        const name = String(b.getName()).split('/').pop();
+        if (RECON_FILE.test(name)) out.push({ name: prefix + name, contentBase64: Utilities.base64Encode(b.getBytes()) });
+      });
+    }
+  };
+  const root = DriveApp.getFolderById(folderId);
+  add('', root);
+  const subs = root.getFolders();
+  while (subs.hasNext()) { const s = subs.next(); add(s.getName() + '/', s); }
+  return out;
+}
+
+// What the accountant changed since the last run. Rows already set by hand are sent again, so a
+// correction survives even if the server could not save it.
+function readCorrections_(sh, headRow) {
+  const out = {};
+  if (sh.getLastRow() <= headRow) return out;
+  const v = sh.getRange(headRow, 1, sh.getLastRow() - headRow + 1, sh.getLastColumn()).getDisplayValues();
+  const at = function (name) { return v[0].indexOf(name); };
+  const id = at('TxnID'), ref = at('OrderRef'), sys = at('SystemRef'), rev = at('Review'), sysRev = at('SystemReview'), how = at('MatchMethod');
+  if (id < 0 || ref < 0 || sys < 0) return out;   // a tab from before this version: nothing to compare with
+  for (let i = 1; i < v.length; i++) {
+    const r = v[i], now = r[ref].trim();
+    if (!r[id]) continue;
+    const confirmed = rev >= 0 && /^ok$/i.test(r[rev].trim()) && r[sysRev] !== 'OK';
+    if (now !== r[sys]) out[r[id]] = now || 'AUTO';
+    else if (confirmed || (how >= 0 && r[how] === 'MANUAL')) out[r[id]] = now;
   }
   return out;
+}
+
+function writeTable_(sh, startRow, rows) {
+  const width = Math.max(sh.getLastColumn(), 1);
+  if (sh.getLastRow() >= startRow) sh.getRange(startRow, 1, sh.getLastRow() - startRow + 1, width).clearContent();
+  if (!rows.length) { sh.getRange(startRow, 1).setValue('Nothing to show.'); return; }
+  const cols = Object.keys(rows[0]);
+  const text = /ID$|UTR$|^Ref$|OrderRef|SystemRef|Date|CardLast4|RecordedOn/;
+  const numeric = /^(GrossAmount|Fee|NetPaid|OrderTotal|NetToCollect|TaxableValue|IGST|SGST|CGST|Amount|OriginalAmount|Gross|Fees|Refunds|OtherDeductions|ExpectedPayout|PaidToBank|Difference)$/;
+  // IDs as text: Sheets would turn a long payment number into 7.38967E+09.
+  cols.forEach(function (c, i) { if (text.test(c)) sh.getRange(startRow + 1, i + 1, rows.length, 1).setNumberFormat('@'); });
+  const body = rows.map(function (r) { return cols.map(function (c) {
+    const x = r[c]; return x == null || x === '' ? '' : numeric.test(c) ? Number(x) : x; }); });
+  sh.getRange(startRow, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
+  sh.getRange(startRow + 1, 1, body.length, cols.length).setValues(body);
+}
+
+function runRecon_(interactive) {
+  const cfg = REPORTS.recon, ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(cfg.tab) || ss.insertSheet(cfg.tab);
+  const layOut = function () {
+    cfg.filters.forEach(function (f, i) { sh.getRange(i + 1, 1).setValue(f.label).setFontWeight('bold'); });
+    ready = true;
+  };
+  // Until the new layout is in place, row 3 still belongs to the old table: write nothing there.
+  let ready = false;
+  const say = function (msg) {
+    if (ready) sh.getRange(3, 2).setValue(Utilities.formatDate(new Date(), 'Asia/Kolkata', 'd MMM yyyy, HH:mm') + ': ' + msg);
+    if (interactive) SpreadsheetApp.getUi().alert(msg);
+  };
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(1000)) { if (interactive) SpreadsheetApp.getUi().alert('A recon run is already going. Try again in a minute.'); return; }
+  try {
+    // Find the table before touching the filter rows: the older layout had it two rows higher.
+    const firstCol = sh.getRange(1, 1, 8, 1).getDisplayValues().map(function (r) { return r[0]; });
+    const old = firstCol.indexOf('Source') + 1;
+    const corrections = old ? readCorrections_(sh, old) : {};
+    const oldLayout = old > 0 && old < 5;
+    if (!oldLayout) layOut();
+
+    const folderId = String(sh.getRange(1, 2).getDisplayValue()).trim();
+    if (!folderId) { say('Put the Drive folder ID in B1 first.'); return; }
+    const ignore = oldLayout ? [] : String(sh.getRange(2, 2).getDisplayValue()).split(',').map(function (s) { return s.trim(); }).filter(String);
+    const files = readReconFiles_(folderId);
+    if (!files.length) { say('No Pine or GoKwik files found in that folder.'); return; }
+
+    const secret = PropertiesService.getScriptProperties().getProperty('SHEET_API_SECRET');
+    const res = UrlFetchApp.fetch(MIDDLEWARE_URL + cfg.endpoint, {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: secret ? { 'x-sheet-secret': secret } : {},
+      payload: JSON.stringify({ files: files, overrides: corrections, ignore: ignore, format: 'json' }),
+    });
+    if (res.getResponseCode() !== 200) { say('Recon failed (' + res.getResponseCode() + '): ' + res.getContentText().slice(0, 300)); return; }
+    const body = JSON.parse(res.getContentText());
+    if (!body.checks) { say('The server is still on the old version. Deploy it, then run this again.'); return; }
+
+    // Only now, with an answer in hand, is anything already on the tab replaced.
+    if (oldLayout) {
+      sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), Math.max(sh.getLastColumn(), 1)).clearContent();
+      layOut();
+    }
+    writeTable_(sh, cfg.filters.length + 2, body.rows);
+    [['Recon Checks', body.checks], ['Refunds', body.refunds], ['Payouts', body.payouts]].forEach(function (t) {
+      writeTable_(ss.getSheetByName(t[0]) || ss.insertSheet(t[0]), 1, t[1]);
+    });
+    const todo = body.rows.filter(function (r) { return r.Review === 'TO DO'; }).length;
+    const check = body.rows.filter(function (r) { return r.Review === 'CHECK'; }).length;
+    say(body.rows.length + ' lines from ' + files.length + ' files. ' + todo + ' to link, ' + check + ' to confirm, ' + body.checks.length + ' checks.'
+      + (body.saved ? '' : ' NOT SAVED: ' + (body.saveError || 'unknown reason')));
+  } catch (e) { say('Recon failed: ' + e.message); }
+  finally { lock.releaseLock(); }
+}
+
+// Kept in Script Properties, never in a cell.
+function setReconSecret() {
+  const ui = SpreadsheetApp.getUi();
+  const r = ui.prompt('Recon secret', 'Paste the SHEET_API_SECRET value (the same one the Serial sheet uses).', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK || !r.getResponseText().trim()) return;
+  PropertiesService.getScriptProperties().setProperty('SHEET_API_SECRET', r.getResponseText().trim());
+  ui.alert('Saved.');
+}
+
+function installReconDaily() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'reconDaily') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('reconDaily').timeBased().everyDays(1).atHour(8).inTimezone('Asia/Kolkata').create();
+  SpreadsheetApp.getUi().alert('Payment Recon will run every morning between 8 and 9.');
 }
 
 // The generic runner: ensure the tab, lay out filter labels, read filter values, fetch, write.
@@ -196,22 +317,9 @@ function generate_(key) {
   if (cfg.extraQp) parts.push(cfg.extraQp);
   const url = MIDDLEWARE_URL + cfg.endpoint + (parts.length ? '?' + parts.join('&') : '');
 
-  // Recon can POST the month's exports straight from a Drive folder — see driveUpload above.
-  let request = { method: 'get', muteHttpExceptions: true };
-  let fetchUrl = url;
-  if (cfg.driveUpload && params.folderId) {
-    const files = readDriveFiles_(params.folderId);
-    if (!files.length) { ui.alert('No .csv/.xlsx files found in that Drive folder.'); return; }
-    fetchUrl = MIDDLEWARE_URL + cfg.endpoint;
-    request = {
-      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      payload: JSON.stringify({ files: files, format: 'json' }),
-    };
-  }
-
   let body;
   try {
-    const res = UrlFetchApp.fetch(fetchUrl, request);
+    const res = UrlFetchApp.fetch(url, { method: 'get', muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) { ui.alert('Report failed: ' + res.getResponseCode() + '\n' + res.getContentText()); return; }
     body = JSON.parse(res.getContentText());
   } catch (e) { ui.alert('Report failed: ' + e.message); return; }

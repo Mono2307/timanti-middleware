@@ -7,26 +7,28 @@
  *   register(app, ctx)  mounts the six report endpoints below.
  *
  * ENDPOINTS
- *   GET  /api/recon             reconcile the CSVs baked into src/data/recon against Shopify
- *   POST /api/recon             same matcher, but over uploaded exports (no redeploy needed)
+ *   GET  /api/recon             payment recon over what is remembered + the files in src/data/recon
+ *   POST /api/recon             the same over uploaded gateway exports (no redeploy needed)
  *   GET  /api/sales-report      stitched line-item view across open drafts and completed orders
  *   GET  /api/serial-counters   current serial position per document type
  *   GET  /api/recon-ledger      credit-instrument ledger: issued / applied / redeemed / void
  *   GET  /api/adjustment-report vouchers, exchange notes and advances by issuance and redemption
  *
  * EXIT POINTS — what this module calls outward
- *   modules/reporting/reports.js   the builders (runRecon, buildSalesReport, …)
+ *   modules/reporting/reports.js   the builders (buildSalesReport, …)
+ *   modules/reporting/recon_run.js payment recon
  *   modules/adjustments/…          credit-instrument ledger reads
  *   modules/serialization          counter reads
  *   core/shopify                   token + REST
  *   core/supabase                  ledger tables
  *
- * This module is READ-ONLY by design: it must never write to Shopify or Supabase. Reports are
- * run ad hoc by staff against live data, so a write here would be an unreviewed mutation.
+ * This module is READ-ONLY towards the business: it never writes to Shopify, and in Supabase it
+ * writes only its own two recon tables (recon_store.js), and only for a caller with the sheet secret.
  */
 
 const express = require('express');
 const path    = require('path');
+const crypto  = require('crypto');
 const axios   = require('axios');
 
 const { config }   = require('../../core/config');
@@ -37,56 +39,63 @@ const { log } = require('../../core/logger');
 const serialization     = require('../serialization');
 const creditInstruments = require('../adjustments/credit_instruments');
 
-// Report builders — the single entry point for every report (sales, counters, recon).
+// Report builders: sales and counters in reports.js, payment recon in recon*.js.
 const reports = require('./reports');
-const { runRecon, toCSV: reconToCSV } = reports;
+const recon   = require('./recon');
+const { runRecon, refundStanding } = require('./recon_run');
 
 function register(app, ctx) {
 
+// The recon tables hold customer payment data and the accountant's corrections, so only a caller with
+// the sheet secret reads or writes them. Without it a run still works, on the files alone.
+const signedIn = (req) => {
+  const want = config.sheetApiSecret, given = req.headers['x-sheet-secret'];
+  if (!want || !given) return false;
+  const a = crypto.createHash('sha256').update(String(given)).digest(), b = crypto.createHash('sha256').update(want).digest();
+  return crypto.timingSafeEqual(a, b);
+};
+const reconDeps = async (req) => ({ supabase, axios, storeUrl: process.env.SHOPIFY_STORE_URL, token: await getShopifyToken(), useStore: signedIn(req) });
+
+function sendRecon(res, out, format, extra = {}) {
+  if (format === 'csv') {
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="recon-${new Date().toISOString().slice(0,10)}.csv"`);
+    return res.send(recon.toCSV(out.rows));
+  }
+  return res.json({ success: true, ...extra, ...out });
+}
+
+// GET /api/recon — no upload: what is remembered, plus the CSVs in the image.
 app.get('/api/recon', async (req, res) => {
   try {
     // Repo-root-relative, NOT __dirname-relative: this file lives at
     // src/modules/reporting/, so joining 'src/data/recon' onto __dirname resolved to
     // /app/src/modules/reporting/src/data/recon and the route 500'd on scandir.
-    const reconDir = path.join(__dirname, '..', '..', 'data', 'recon');
-    const token    = await getShopifyToken();
-    const rows     = await runRecon({ dir: reconDir, storeUrl: process.env.SHOPIFY_STORE_URL, token });
-    if ((req.query.format || '').toLowerCase() === 'json') {
-      return res.json({ success: true, count: rows.length, rows });
-    }
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', `attachment; filename="recon-${new Date().toISOString().slice(0,10)}.csv"`);
-    res.send(reconToCSV(rows));
+    const src = recon.diskSource(path.join(__dirname, '..', '..', 'data', 'recon'));
+    const out = await runRecon({ ...(await reconDeps(req)), src });
+    return sendRecon(res, out, (req.query.format || '').toLowerCase() === 'json' ? 'json' : 'csv');
   } catch (err) {
     console.error('Recon error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// POST /api/recon   body: { files: [{ name, contentBase64 }, ...], format?: 'json'|'csv' }
-// Reconcile against UPLOADED exports instead of the CSVs baked into the image. GET /api/recon
-// reads /app/src/data/recon, which only changes when the image is rebuilt — so refreshing the
-// monthly dumps used to mean a commit and a deploy. Posting the files runs the identical
-// matcher over them, so dropping new exports somewhere and posting them is enough.
-// Same file-name conventions as the folder ("All transactions", "MPR", "transaction-report",
-// "settlement_v2", "Accounts", "draft-orders-report"); several months can be sent at once.
+// POST /api/recon
+//   { files: [{ name, contentBase64 }], overrides?: { txnId: '#1078' | 'UNLINKED' | 'AUTO' }, ignore?: ['Test Name'], format? }
+// `name` may carry its month folder ("2026-11/MPR ….xlsx"); that is how a missing file is noticed.
+// Files are the four gateway exports only. Orders and drafts are read live from Shopify.
 app.post('/api/recon', express.json({ limit: '25mb' }), async (req, res) => {
   try {
-    const files = (req.body && req.body.files) || [];
-    if (!Array.isArray(files) || !files.length) {
+    const { files = [], overrides = {}, ignore = [], format } = req.body || {};
+    const useStore = signedIn(req);
+    if (!Array.isArray(files) || (!files.length && !useStore)) {
       return res.status(400).json({ success: false, error: 'body.files must be a non-empty array of { name, contentBase64 }' });
     }
-    const bad = files.find(f => !f || !f.name || !(f.contentBase64 || f.content));
-    if (bad) return res.status(400).json({ success: false, error: 'each file needs { name, contentBase64 }' });
-
-    const token = await getShopifyToken();
-    const rows  = await runRecon({ files, storeUrl: process.env.SHOPIFY_STORE_URL, token });
-    if ((req.body.format || 'json').toLowerCase() === 'csv') {
-      res.setHeader('Content-Type', 'text/csv');
-      res.setHeader('Content-Disposition', `attachment; filename="recon-${new Date().toISOString().slice(0,10)}.csv"`);
-      return res.send(reconToCSV(rows));
+    if (files.find(f => !f || !f.name || !(f.contentBase64 || f.content))) {
+      return res.status(400).json({ success: false, error: 'each file needs { name, contentBase64 }' });
     }
-    return res.json({ success: true, count: rows.length, filesReceived: files.map(f => f.name), rows });
+    const out = await runRecon({ ...(await reconDeps(req)), src: files.length ? recon.memorySource(files) : null, overrides, ignore });
+    return sendRecon(res, out, String(format || 'json').toLowerCase(), { filesReceived: files.map(f => f.name) });
   } catch (err) {
     console.error('Recon (upload) error:', err);
     return res.status(500).json({ success: false, error: err.message });
@@ -106,6 +115,15 @@ app.get('/api/sales-report', async (req, res) => {
     const rows = await reports.buildSalesReport(deps, {
       from, to, state: req.query.state, paymentStatus: req.query.paymentStatus,
     });
+    // What the gateways actually paid back, beside what was recorded. Never fails the report.
+    const standing = await refundStanding({ supabase }).catch(() => null);
+    const seen = new Set();
+    for (const r of rows) {
+      const ref = r.order_name || r.draft_name, s = !seen.has(ref) && standing && standing[ref];
+      seen.add(ref);
+      r.refund_settled = s ? s.settled : '';
+      r.refund_check = s ? s.status.join(' / ') : '';
+    }
     if ((req.query.format || 'json').toLowerCase() === 'csv') {
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', `attachment; filename="sales-report-${from}_${to}.csv"`);
@@ -264,6 +282,8 @@ app.get('/api/adjustment-report', async (req, res) => {
     // Refund rows are kept aside as well as indexed: those whose draft never converted have no order
     // row to hang off, and are appended after the order walk below.
     const refundRows = [];
+    const standing = await refundStanding({ supabase }).catch(() => null);
+    const settled = (ref) => { const s = standing && standing[ref]; return { refund_settled: s ? s.settled.toFixed(2) : '', refund_check: s ? s.status.join(' / ') : '' }; };
     const refundByDoc = {};
     for (const r of await creditInstruments.fetchAll(supabase, {})) {
       const st = creditInstruments.effectiveStatus(r, nowMs);
@@ -348,6 +368,7 @@ app.get('/api/adjustment-report', async (req, res) => {
           // Money returned on this document. Its own column, NOT netted off amount_paid — that
           // figure stays gross collected so the two reconcile against the ledger.
           refund_value:           (refundByDoc[n.name] || 0).toFixed(2),
+          ...settled(n.name),     // what the gateway paid back, and whether the two agree
           // Says what the document IS, on every row — not just on appended ones. Left blank it read
           // as a broken column in any month with no abandoned-draft refunds.
           document_state:         'order',
@@ -394,6 +415,7 @@ app.get('/api/adjustment-report', async (req, res) => {
         // No sale happened, so every sales column stays empty rather than zero — a zero would read
         // as a Rs0 sale and be summed into the totals as one.
         refund_value:    num(r.value).toFixed(2),
+        ...settled(r.source_order_name),
         document_state:  r.voided_at ? 'draft deleted' : 'draft open',
         instruments_issued:   `${r.serial_code} ₹${num(r.value).toFixed(0)} [refunded]${detail ? ' via ' + detail : ''}`,
         instruments_redeemed: '',
@@ -406,9 +428,10 @@ app.get('/api/adjustment-report', async (req, res) => {
     const totals = { name: 'TOTAL', created_at: '', customer: `${rows.length} rows` };
     for (const k of sumKeys) totals[k] = rows.reduce((s, r) => s + num(r[k]), 0).toFixed(2);
     totals.refund_value = rows.reduce((s, r) => s + num(r.refund_value), 0).toFixed(2);
+    totals.refund_settled = rows.reduce((s, r) => s + num(r.refund_settled), 0).toFixed(2);
 
     if ((req.query.format || '').toLowerCase() === 'csv') {
-      const cols = ['name','created_at','customer','place_of_supply','shipping_state','custom_serial','hsn', ...sumKeys, 'refund_value','document_state','instruments_issued','instruments_redeemed'];
+      const cols = ['name','created_at','customer','place_of_supply','shipping_state','custom_serial','hsn', ...sumKeys, 'refund_value','refund_settled','refund_check','document_state','instruments_issued','instruments_redeemed'];
       const all = rows.concat([totals]);
       const csv = [cols.join(',')].concat(all.map(r => cols.map(c => {
         const v = r[c] == null ? '' : String(r[c]);

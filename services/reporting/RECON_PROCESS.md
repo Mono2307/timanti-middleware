@@ -1,119 +1,89 @@
-# Payments Recon — monthly process
+# Payment recon: monthly process
 
-_Established 2026-08-07. Applies to the Payment Recon tab in the Google Sheet
-(`POST /api/recon`) and to the local `Recon Test/proto_recon.py`._
+Rewritten 2026-12-23. Code: `src/modules/reporting/recon*.js`, sheet script: `services/reporting/apps-script.js`.
 
-## The monthly routine
+## What you do each month
 
-1. Export the six inputs (table below) and drop them in the **Drive folder**.
-2. Open the Sheet → **📊 Reports → Payment Recon**. It uploads whatever is in that
-   folder and reconciles it.
+1. In the recon Drive folder, make a folder named for the month: `2026-12`.
+2. Put these four files in it, as downloaded. The Pine zip can stay zipped.
+3. Run **📊 Reports → Payment Recon**, or wait for the morning run.
 
-That's it. No commit, no deploy. The Drive folder ID lives in **B1** of the Payment Recon
-tab; leave B1 blank to fall back to the copy baked into the server image.
+| File | Portal | Range |
+|---|---|---|
+| `All transactions report` | Pine Labs | 1st to last day of the month |
+| `MPR` | Pine Labs | 1st to last day of the month |
+| `transaction-report` | GoKwik | 1st to last day of the month |
+| `settlement_v2-report` | GoKwik | 1st to last day of the month |
 
-## What range to export, and why it differs per file
+No Shopify file is needed. Orders, drafts, instalments and recorded refunds are read live, from the same
+code as the Sales tab. Old `Accounts` and `draft-orders-report` files in the folder are ignored.
 
-The answer is not one range for everything — it depends on whether the export is a
-*period record* (append) or a *point-in-time snapshot* (replace or keep).
+**Why calendar months are enough.** A payment on the 30th settles next month, so its fee and UTR are in next
+month's file. Everything uploaded is remembered (`recon_records`) by the gateway's own payment id, so the
+next upload completes the earlier payment, and a balance paid in December can still close an order whose
+advance came in September. Uploading a month twice changes nothing. A partial month is fine: upload it again
+when it is complete.
 
-| Input | Range | Filename | Old files |
-|---|---|---|---|
-| Pine `All transactions report` | **the month** | as exported (carries the range) | **keep forever** |
-| Pine `MPR` (.xlsx) | **the month** | as exported | **keep forever** |
-| GoKwik `transaction-report` | **the month** | as exported | **keep forever** |
-| GoKwik `settlement_v2-report` | **the month** | as exported | **keep forever** |
-| Shopify `Accounts - Fully Paid Orders` | **financial-year-to-date** | keep the **same name**, overwrite | n/a — one file |
-| `draft-orders-report` (middleware) | point-in-time | date-suffixed, e.g. `draft-orders-report-2026-08-07.csv` | **keep forever** |
+## The tabs
 
-### Why the gateway files are monthly and accumulate
-Recon unions every file matching each keyword, so months simply add up. Never delete them:
-a payment taken on 30-Jul settles in August, so its fee and UTR appear in the **August**
-MPR, not July's. Keeping both is what lets a July payment ever show its settlement. It also
-means re-running an earlier month after dropping the new one can legitimately *improve* it.
+| Tab | What it shows |
+|---|---|
+| Payment Recon | Every payment and refund, newest first, with the order it belongs to |
+| Recon Checks | Only what needs a person: unlinked payments, links to confirm, recorded instalments with no payment, refunds that do not agree, payouts that do not add up, missing files |
+| Refunds | Every refund, what was recorded next to what the gateway took back |
+| Payouts | Per bank credit: payments less fees less refunds, against what was paid |
 
-### Why fully-paid orders is year-to-date
-A payment can precede its order by weeks (an advance) or follow it, and the matcher's
-window is 35 days. If the orders export only covers the current month, a payment from the
-previous month has nothing to match against — that is exactly why six June/May legs read
-UNLINKED in the 2026-08 run while the orders file held only #1064–#1067.
+GoKwik's report has no payout total, so those lines read "Check against bank".
 
-Export FY-to-date and keep the **same filename** so each export overwrites the last. Orders
-are immutable once fully paid, so a wider range costs nothing but coverage. If you ever do
-end up with two orders files, the later one wins per order ref — an overlapping re-export
-restates a document, it does not double-count it.
+## Correcting a link
 
-### Why draft snapshots must be kept
-`/api/draft-orders-report` returns only `open` + `invoice_sent` drafts. **A draft disappears
-from it the moment it converts to an order.** #D156 took a ₹37,900 advance in June and
-converted to #1066 in July — by August it was gone from the live export, and only the
-retained June snapshot still carried it. Delete old snapshots and you lose the ability to
-reconcile any advance whose draft has since converted.
+In Payment Recon, type in **OrderRef**: `#1078`, `#1067 + #1070`, `UNLINKED`, or `AUTO` to undo. To confirm a
+CHECK, type `OK` in **Review**. The next run picks it up and keeps it. Do not edit `SystemRef` or
+`SystemReview`; they are how the script sees what you changed.
 
-So: date-suffix each month's export and keep them all. Later snapshots win per draft ref,
-and drafts that only exist in an older snapshot survive.
+## How a payment is matched
 
-## Which drafts to export
-
-Pull by payment status — anything that received money qualifies, whatever it was for:
-
-```
-/api/draft-orders-report?paymentStatus=partial
-/api/draft-orders-report?paymentStatus=fully-paid
-```
-
-Merge the two into one file. Repairs and CAD advances are included deliberately — they are
-real money received. (E2E test drafts also come through; they carry real-looking `paid:Rs`
-tags and are noise until they're deleted.)
-
-Note `from`/`to` do **not** work on that endpoint — Shopify's REST `draft_orders.json`
-ignores `created_at_min`/`created_at_max` silently. Filter by payment status only.
-
-## Reading the output
-
-`GroupStatus` / `Role` / `Notes` carry the reconciliation story. Methods, strongest first:
+To an **instalment recorded on the order**, and each instalment can be used once. Strongest first:
 
 | Method | Meaning |
 |---|---|
-| `BILL_INVOICE` / `ORDER_REF` / `DRAFT_REF` | the transaction named its document — trust it |
-| `AMOUNT_DATE` | amount matches a total or a recorded advance, within 3 days |
-| `BALANCE_MATCH` | closes what was still outstanding after an earlier leg — the cross-month case |
-| `MULTI_DOC_PAYMENT` | one swipe covering several documents for the same customer |
-| `VPA_CROSS_REF` / `NAME_DATE` | identity-based, amount unconfirmed — check these |
-| `SPLIT_PAYMENT` | several legs summing to one total — amounts only, LOW confidence |
-| `AMBIGUOUS` / `UNLINKED` | needs a human |
+| MANUAL | Set by hand |
+| REFERENCE | The gateway named the order or draft |
+| INSTALMENT | Equals one recorded instalment |
+| INSTALMENTS | One payment recorded as several instalments of one order |
+| SPLIT | Several payments recorded as one figure |
+| MULTI_DOC | One payment covering two orders of the same customer |
+| BALANCE | Equals what is still owed, but Shopify says otherwise: correct Shopify |
 
-`UNLINKED` almost always means one of: the document is outside the exported range (fix the
-export), the draft converted and its snapshot was deleted (see above), or the card was run
-for a figure that is neither the total nor the balance — e.g. #1067 was swiped for the
-pre-discount ₹77,394 against a ₹74,288.67 order.
+Amount is required. Date, payment mode, payer name, payer phone (GoKwik) and a known UPI ID or card decide
+between candidates. If two orders fit about equally the payment stays UNLINKED with both suggested. A wrong
+link is worse than none: it looks finished, and takes the place of the right payment.
 
-## How the date window works (fixed 2026-08-11)
+## Refunds
 
-The window is there to **choose between documents that share an amount** — it is not a
-plausibility test on the payment. It used to be a flat 3 days, applied even when only one
-document in the dataset carried that amount, which wrongly rejected both an advance
-collected before its order existed and #1060 (card `K SANTOSH KUMAR` vs order
-`Santosh Kampli`). It now widens with the evidence:
+Pine takes refunds out of a later payout and lists them on the MPR's "Recovery adjustment report" tab, naming
+the original payment. GoKwik writes a `Refund` row in `settlement_v2`. Each becomes a negative line in Payment
+Recon on the order it belongs to, and is compared with the refund recorded in Shopify:
 
-| Situation | Window |
+| Status | Meaning |
 |---|---|
-| Exactly one document has this amount — nothing to disambiguate | 60d |
-| Payer and customer are the same person (name ≥ 0.6) | 45d |
-| Shared surname, or an initialled form of the name (≥ 0.34) | 21d |
-| Amount alone, payer unknown | 7d |
+| Matched | Recorded, and taken out of a payout |
+| Not recorded in Shopify | The gateway paid it back; nobody recorded it |
+| Recorded, not seen in gateway | Recorded as card/UPI/link, no gateway refund found |
+| Recorded, settlement file not in yet | Too recent for the files uploaded so far |
+| Paid back outside the gateway | Cash, bank transfer |
 
-Name comparison scores by *containment*, so `akash.shetty@okhdfcbank` ↔ `Akash Shetty` and
-`varshareddy24@okhdfcbank` ↔ `Varsha Reddy` both read as the same person. A single shared
-common surname is not enough on its own.
+Sales and Adjustments carry `refund_settled` and `refund_check` from the same source.
 
-A document with **no date** (a Month-grouped export, or a renamed column) is no longer
-silently unmatchable — it is judged on amount and name, marked LOW, and the note says so.
+## Setup, once
 
-## Known gaps (not yet fixed)
+1. Supabase → SQL Editor: run `src/modules/reporting/recon.migration.sql`.
+2. Deploy (GitHub Actions).
+3. Sheet → Extensions → Apps Script: replace everything with `services/reporting/apps-script.js`, save, reload.
+4. 📊 Reports → **Recon: set the API secret** (the `SHEET_API_SECRET` value the Serial sheet uses).
+5. Payment Recon tab: B1 = the parent folder's ID. B2 = test customer names to ignore.
+6. 📊 Reports → **Recon: run every morning**.
 
-- Converted drafts are only available from retained snapshots. Reading `status=completed`
-  drafts directly during recon would remove the need to keep them.
-- `SPLIT_PAYMENT` is amount-driven and payer-agnostic, so a plausible-looking combination
-  can be coincidence. Treat every LOW split as needing a human — e.g. ₹72,000 (30-May) +
-  ₹32,548 (17-Jun) → #1059 ₹104,548.71 fits to 71 paise but the payers differ.
+Without steps 1 and 4 it still runs on whatever is in the folder, but says NOT SAVED: nothing is remembered.
+
+Do not commit payment files to this repository.

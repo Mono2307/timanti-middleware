@@ -2,9 +2,9 @@
 
 const fs   = require('fs');
 const path = require('path');
-const os   = require('os');
 const { parse: csvParse } = require('csv-parse/sync');
 const XLSX = require('xlsx');
+const { matchAll, offGateway, r2 } = require('./recon_match');
 
 // ── Date helpers ───────────────────────────────────────────────────────────────
 
@@ -35,22 +35,7 @@ function parseGKDate(s) {
   return null;
 }
 
-function parseShopDate(s) {
-  s = (s || '').trim();
-  // "2026-04-19"
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return new Date(`${s.slice(0,10)}T00:00:00Z`);
-  // "26/4/2026"  or  "1/5/2026"
-  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (m) return new Date(`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}T00:00:00Z`);
-  return null;
-}
-
 function fmtDate(d) { return d ? d.toISOString().slice(0,10) : ''; }
-function daysDiff(a, b) {
-  if (!a || !b) return 999;
-  return Math.abs(a.getTime() - b.getTime()) / 86400000;
-}
-
 // ── String helpers ─────────────────────────────────────────────────────────────
 
 function stripApos(s) { return (s || '').replace(/^'+/, '').trim(); }
@@ -71,46 +56,6 @@ function normPlatformRef(s) {
 
 function isTest(amount, orderNumber) {
   return amount < 2 || /TEST/i.test(orderNumber || '');
-}
-
-const NAME_NOISE = new Set(['mr','mrs','ms','dr','shri','smt','kum','sri']);
-
-// A cardholder name, a UPI handle and a Shopify customer name almost never agree
-// token-for-token: the card reads "K SANTOSH KUMAR" where the order reads "Santosh
-// Kampli", and a UPI leg carries only "akash.shetty@okhdfcbank". Strip the handle, treat
-// the punctuation inside a VPA as separators, and drop bare initials — an unmatched "K"
-// used to dilute the score purely by being present.
-function nameTokens(s) {
-  return String(s || '')
-    .toLowerCase()
-    .replace(/@.*$/, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .split(/\s+/)
-    .filter(t => t.length > 1 && !/^\d+$/.test(t) && !NAME_NOISE.has(t));
-}
-
-// Scored by CONTAINMENT (shared / smaller side) rather than the old symmetric ratio, which
-// divided by the LONGER side and so punished exactly the cases that matter: "Akash Shetty"
-// inside "akash.shetty@okhdfcbank" scored 0.67 and lost to a 0.8 gate it could never pass.
-function nameSim(a, b) {
-  const ta = nameTokens(a), tb = nameTokens(b);
-  if (!ta.length || !tb.length) return 0;
-
-  // VPAs also run the name together — "varshareddy24" against customer "Varsha Reddy".
-  // Nothing tokenises that, so test whether the customer's words spell out the handle.
-  if (ta.length === 1 || tb.length === 1) {
-    const one   = (ta.length === 1 ? ta[0] : tb[0]).replace(/\d+$/, '');
-    const parts = (ta.length === 1 ? tb : ta).filter(p => p.length >= 3 && one.includes(p));
-    const covered = parts.join('').length;
-    if (one.length >= 6 && covered >= one.length * 0.6) return covered / one.length;
-  }
-
-  const sa = new Set(ta), sb = new Set(tb);
-  const shared = [...sb].filter(t => sa.has(t));
-  // One shared token has to carry real information — a common surname on its own
-  // ("kumar", "reddy") is not identity evidence.
-  if (!shared.some(t => t.length >= 3)) return 0;
-  return shared.length / Math.min(sa.size, sb.size);
 }
 
 // ── File sources ───────────────────────────────────────────────────────────────
@@ -164,6 +109,7 @@ function loadPineTxns(src) {
       const txnId = stripApos(r['Transaction ID'] || '');
       if (seen.has(txnId)) continue;
       seen.add(txnId);
+      const reversal = /refund|void|reversal/i.test(r['Type'] || '');
       const cpm = r['Customer Payment Mode ID'] || '';
       const last4 = cpm.includes('****') ? cpm.replace(/'+/g,'').split('****').pop() : '';
       txns.push({
@@ -180,6 +126,7 @@ function loadPineTxns(src) {
         vpa:         stripApos(cpm),
         cardLast4:   last4,
         billInvoice: parseBillInvoice(r['Bill Invoice'] || ''),
+        reversal,
       });
     }
   }
@@ -230,7 +177,8 @@ function loadGKTxns(src) {
   for (const fname of files) {
     const rows = readCsv(src, fname);
     for (const r of rows) {
-      if ((r['Status'] || '').toLowerCase() !== 'success') continue;
+      // A payment that was later refunded still arrived; the refund is its own settlement row.
+      if (!/^(success|refunded|partially[_ ]refunded)$/i.test((r['Status'] || '').trim())) continue;
       const amount = parseFloat(r['Amount'] || '0');
       const orderNum = r['Order Number'] || '';
       if (isTest(amount, orderNum)) continue;
@@ -251,6 +199,7 @@ function loadGKTxns(src) {
         utr:             '',
         paymentMode:     (r['Payment Mode'] || '').toUpperCase(),
         vpa:             (r['Payer vpa'] || '').trim(),
+        phone:           (r['Phone'] || '').replace(/\D/g, '').slice(-10),
         cardLast4:       (r['Card Last 4 Digits'] || '').trim(),
         platformOrderId: '',
       });
@@ -280,638 +229,355 @@ function loadGKSettlement(src) {
   return byPid;
 }
 
-// ── Shopify data parsers ───────────────────────────────────────────────────────
+// ── Refunds and payouts, as the gateways report them ──────────────────────────
+// A refund never appears as a transaction in either gateway's sales rows. Pine takes it out of a
+// later payout and lists it on the MPR's "Recovery adjustment report" tab, naming the original
+// payment. GoKwik writes a "Refund" row in the settlement report whose Order Id is that payment.
+// Neither was read before, so a payout reduced by a refund looked like money missing.
 
-// Orders and drafts used to read a SINGLE file each (findFiles(...).find(...)), so dropping a
-// new month's export next to the previous one silently reconciled against whichever sorted
-// first — usually the older, staler file. Both now union every matching export. Totals are
-// summed per ref WITHIN a file and the ref is then replaced wholesale by any later file, so
-// re-exporting an overlapping range restates a document instead of double-counting it.
+function sheetTable(ws, mustHave) {
+  if (!ws) return [];
+  const all = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+  const h = all.findIndex(r => r.includes(mustHave));
+  if (h < 0) return [];
+  return all.slice(h + 1).filter(r => r.some(v => v !== ''))
+    .map(r => Object.fromEntries(all[h].map((k, i) => [String(k).trim(), r[i]]).filter(([k]) => k)));
+}
 
-function loadShopifyDocs(src, keyword, type) {
-  const merged = {};
-  for (const fname of src.list(keyword).filter(f => f.endsWith('.csv'))) {
-    const perFile = {};
-    for (const r of readCsv(src, fname)) {
-      const ref = (r['Order name'] || '').trim();
-      if (!ref) continue;
-      if (!perFile[ref]) perFile[ref] = {
-        ref, customer: (r['Customer name'] || '').trim(),
-        // Shopify's export names this column after the grouping used ("Day", "Month", ...).
-        // Month-grouped exports date every order to the 1st, which is too coarse for the
-        // date window — export by Day. Accepted here so a mis-grouped export still loads.
-        date: parseShopDate(r['Day'] || r['Month'] || r['Week'] || r['Date'] || ''), total: 0, gross: 0, type,
-        paymentTags: r['Payment Tags'] || '',
+const text = (v) => String(v == null ? '' : v).trim();
+const money = (v) => r2(parseFloat(String(v == null ? '' : v).replace(/,/g, '')) || 0);
+
+function loadPineSettlementExtras(src) {
+  const refunds = {}, payouts = {};
+  for (const fname of src.list('mpr').filter(f => f.endsWith('.xlsx'))) {
+    const wb = XLSX.read(src.read(fname), { type: 'buffer', cellDates: false });
+    for (const r of sheetTable(wb.Sheets['Recovery adjustment report'], 'Adjustment Type')) {
+      const parentId = text(r['Parent Txn Id']);
+      const amount = money(r['Adjusted Amount']) || money(r['Total Amount']);
+      if (!amount) continue;
+      const credit = /^cr/i.test(text(r['CR/DR']));
+      const key = `PINE-${text(r['Adjustment Type']) || 'ADJ'}-${text(r['Reference Id']) || parentId}-${text(r['Adjustment Date'])}`;
+      refunds[key] = {
+        source: 'Pine Labs', id: key, parentId, amount: credit ? -amount : amount,
+        kind: text(r['Adjustment Type']).toUpperCase() || 'ADJUSTMENT',
+        date: parseMPRDate(r['Adjustment Date']) || parseMPRDate(r['Raised Date']),
+        utr: text(r['UTR No.']),
       };
-      perFile[ref].total += parseFloat(r['Net sales'] || '0');
-      // Gross (pre-discount) is kept because the card is sometimes swiped for the gross
-      // amount and the discount recorded afterwards — the settled figure then matches
-      // neither the order total nor its outstanding balance.
-      perFile[ref].gross += parseFloat(r['Gross sales'] || '0');
     }
-    Object.assign(merged, perFile);   // later file wins for a ref it also contains
-  }
-  return Object.values(merged);
-}
-
-function loadShopifyOrders(src) {
-  return loadShopifyDocs(src, 'accounts', 'order');
-}
-
-function loadShopifyDrafts(src) {
-  const drafts = loadShopifyDocs(src, 'draft-orders-report', 'draft');
-  // Parse advance_paid from payment tags: "paid:Rs96000"
-  for (const d of drafts) {
-    const m = (d.paymentTags || '').match(/paid:Rs(\d+)/);
-    if (m) d.advance_paid = parseInt(m[1]);
-  }
-  return drafts;
-}
-
-// ── Shopify API: draft→order mapping ─────────────────────────────────────────
-
-async function buildDraftToOrderMap(draftRefs, storeUrl, token) {
-  const map = {};
-  if (!storeUrl || !token || draftRefs.length === 0) return map;
-  let url = `${storeUrl}/admin/api/2024-01/draft_orders.json?status=completed&limit=250`;
-  const matched = [];
-  while (url) {
-    const resp = await fetch(url, { headers: { 'X-Shopify-Access-Token': token } });
-    if (!resp.ok) break;
-    const data = await resp.json();
-    for (const d of (data.draft_orders || [])) {
-      if (draftRefs.includes(d.name) && d.order_id) matched.push(d);
-    }
-    const link = resp.headers.get('Link') || '';
-    const next = link.match(/<([^>]+)>;\s*rel="next"/);
-    url = next ? next[1] : null;
-  }
-  for (const d of matched) {
-    try {
-      const r = await fetch(`${storeUrl}/admin/api/2024-01/orders/${d.order_id}.json?fields=id,name`, { headers: { 'X-Shopify-Access-Token': token } });
-      const j = await r.json();
-      if (j.order) map[d.name] = j.order.name;
-    } catch (_) {}
-  }
-  return map;
-}
-
-// ── Matching ──────────────────────────────────────────────────────────────────
-
-function findCandidates(amount, entities) {
-  return entities.filter(e =>
-    Math.abs(e.total - amount) <= 1.5 ||
-    (e.type === 'draft' && e.advance_paid != null && Math.abs(e.advance_paid - amount) <= 1.5)
-  );
-}
-
-// Payment modes recorded on a document. Current shape is one aggregate tag covering every
-// installment leg — "pmodes:upi/card/cash". The old two-slot pair ("pmode-advance:card,
-// pmode-final:upi") is still read for documents written before the installment migration.
-// Returns true (compatible) / false (definitely not) / null (no signal — never excludes).
-function paymentModeFits(txn, e) {
-  const tags = String(e.paymentTags || '');
-  const aggregate = [...tags.matchAll(/pmodes:([^\s,]+)/g)]
-    .flatMap(m => m[1].split('/'))
-    .filter(Boolean)
-    .map(s => s.toLowerCase());
-  const legacy = [...tags.matchAll(/pmode-(?:advance|final):([^\s,]+)/g)]
-    .map(m => m[1].toLowerCase());
-  const modes = [...new Set(aggregate.concat(legacy))];
-  if (!modes.length) return null;
-  const mode = (txn.paymentMode || '').toLowerCase();
-  // The payment-link mode was renamed gokwik_link → online_link (2026-08-07); both spellings are
-  // live in historical data, so match either. GoKwik remains the provider — only the label changed.
-  const isLink = (m) => /gokwik|kwik|online_link/.test(m);
-  if (txn.source === 'GoKwik')  return modes.some(isLink);
-  if (/upi/.test(mode))         return modes.some(m => /upi/.test(m) || isLink(m));
-  if (/card/.test(mode))        return modes.some(m => /card/.test(m));
-  if (/cash/.test(mode))        return modes.some(m => /cash/.test(m));
-  return null;
-}
-
-function matchByAmountDate(txn, entities) {
-  const cands = findCandidates(txn.amount, entities);
-  if (!cands.length) return { method: 'UNLINKED', match: null, confidence: 'NONE', notes: 'No amount match' };
-
-  const name = txn.name || txn.vpa || '';
-
-  // The date window exists to CHOOSE BETWEEN documents that share an amount. It was being
-  // applied as if it were a plausibility test on the payment itself, which is wrong twice
-  // over: a draft's date is when it was raised, not when money arrived, and an advance is
-  // routinely collected weeks before the order exists. A flat 3 days therefore rejected
-  // #1060 (card "K SANTOSH KUMAR" vs order "Santosh Kampli") and every deposit-then-balance
-  // sale, even when exactly one document in the whole dataset carried that amount.
-  //
-  // So the window now widens as the evidence strengthens, and all but disappears when there
-  // is nothing to disambiguate.
-  const SOLE_WINDOW    = 60; // this amount is unique — there is no rival to exclude
-  const NAMED_WINDOW   = 45; // payer and customer are the same person
-  const PARTIAL_WINDOW = 21; // shared surname, or an initialled form of the same name
-  const ANON_WINDOW    = 7;  // amount alone, payer unknown — identity evidence is absent
-  const STRONG_NAME  = 0.6;
-  const PARTIAL_NAME = 0.34;
-
-  const windowFor = sim =>
-    cands.length === 1     ? SOLE_WINDOW
-    : sim >= STRONG_NAME   ? NAMED_WINDOW
-    : sim >= PARTIAL_NAME  ? PARTIAL_WINDOW
-    : ANON_WINDOW;
-
-  // An entity with no usable date (a Month-grouped export, or a column Shopify renamed)
-  // must not be silently unmatchable: daysDiff returns 999 for a null date, so such a
-  // document failed EVERY window and vanished from consideration without ever being
-  // reported as a date problem. Judge those on amount and name instead, and say so.
-  const scoredAll = cands.map(e => ({
-    e, days: daysDiff(txn.date, e.date), sim: nameSim(name, e.customer), undated: !e.date,
-  }));
-  let scored = scoredAll
-    .filter(x => x.undated
-      ? (cands.length === 1 || x.sim >= PARTIAL_NAME)
-      : x.days <= windowFor(x.sim))
-    // undated candidates sort last: a dated document that fits its window is better evidence
-    .sort((a, b) => (a.undated ? 1 : 0) - (b.undated ? 1 : 0) || a.days - b.days || b.sim - a.sim);
-
-  if (!scored.length) {
-    const near = scoredAll.sort((a, b) => a.days - b.days)[0];
-    const gap = near.days >= 999 ? 'no comparable date' : `${near.days.toFixed(0)}d away`;
-    return { method: 'UNLINKED', match: null, confidence: 'NONE',
-             notes: `Amount matches ${scoredAll.map(x => x.e.ref).join('/')} but nearest is ${gap} (window ${windowFor(near.sim)}d, name ${(near.sim * 100).toFixed(0)}%)` };
-  }
-  if (scored.length > 1) {
-    // How the money was collected is recorded on the document (pmode-advance/pmode-final).
-    // A GoKwik collection cannot be a draft tagged `card`, which separates same-amount,
-    // same-day candidates that nothing else can (#D184 gokwik_link vs #D185/#D186 card).
-    const compatible = scored.filter(x => paymentModeFits(txn, x.e) !== false);
-    if (compatible.length && compatible.length < scored.length) {
-      if (compatible.length === 1) {
-        return { method: 'AMOUNT_DATE', match: compatible[0].e, confidence: 'MEDIUM',
-                 notes: `Payment mode (${txn.source === 'GoKwik' ? 'gokwik' : (txn.paymentMode || '').toLowerCase()}) ruled out ${scored.length - 1} other candidate(s)` };
-      }
-      scored = compatible;
+    for (const r of sheetTable(wb.Sheets['Summary report'], 'UTR No.')) {
+      const utr = text(r['UTR No.']);
+      if (!utr) continue;
+      const deductions = ['Loan Recovery', 'ChargeBack Recovery', 'AR Recovery', 'Other Recoveries', 'Risk Hold',
+        'Bank Holiday Settlement Fee (incl Tax)', 'Same Day  Settlement Fee (incl Tax)', 'On Demand Settlement Fee (incl Tax)']
+        .reduce((n, k) => n + money(r[k]), 0) - money(r['Risk Release']);
+      payouts[utr] = { source: 'Pine Labs', utr, total: money(r['Total']), refund: money(r['Refund']),
+        other: r2(deductions), paid: money(r['UTR amount']) || money(r['Final payout to ME A/C']), date: parseMPRDate(r['Payout Date']) };
     }
   }
-  if (scored.length === 1) {
-    const only = scored[0];
-    const conf = only.undated ? 'LOW'
-      : (only.days <= 1 || only.sim >= STRONG_NAME) ? 'MEDIUM' : 'LOW';
-    const note = only.undated
-      ? `${only.e.ref} carries no date in the Shopify export — matched on amount${only.sim >= PARTIAL_NAME ? ` and payer name (${only.e.customer})` : ' alone'}`
-      : only.days > 3
-        ? `${only.sim >= PARTIAL_NAME ? `Payer name matches ${only.e.customer}; ` : ''}${only.days.toFixed(0)}d between payment and document date`
-        : '';
-    return { method: 'AMOUNT_DATE', match: only.e, confidence: conf, notes: note };
+  return { refunds, payouts };
+}
+
+function loadGKRefunds(src) {
+  const out = {};
+  for (const fname of src.list('settlement_v2').filter(f => f.endsWith('.csv'))) {
+    for (const r of readCsv(src, fname)) {
+      const type = text(r['Transaction Type']);
+      if (!type || /^payment$/i.test(type)) continue;
+      const debit = money(r['Debit']), credit = money(r['Credit']);
+      const amount = debit || -credit;
+      const id = text(r['Payment Id']);
+      if (!amount || !id) continue;
+      out[id] = {
+        source: 'GoKwik', id, amount, kind: type.toUpperCase(),
+        parentId: /^KWIK/i.test(text(r['Order Id'])) ? text(r['Order Id']) : '',
+        ref: normPlatformRef(r['Platform Order Id'] || ''),
+        date: parseGKDate(r['Settlement Date'] || '') || parseGKDate(r['Transaction Date'] || ''),
+        utr: text(r['Settlement UTR']),
+      };
+    }
   }
-
-  const [top, sec] = scored;
-  if (top.sim > 0.25 && top.sim > sec.sim + 0.2) return { method: 'AMOUNT_DATE', match: top.e, confidence: 'MEDIUM', notes: `Name preferred over ${sec.e.ref}` };
-  if (top.days < sec.days - 0.5) return { method: 'AMOUNT_DATE', match: top.e, confidence: 'LOW', notes: `Closer date preferred over ${sec.e.ref}` };
-
-  const note = scored.map(x => `${x.e.ref}(Δ${x.days.toFixed(0)}d,${(x.sim*100).toFixed(0)}%)`).join(' | ');
-  return { method: 'AMBIGUOUS', match: null, confidence: 'AMBIGUOUS', notes: note };
+  return out;
 }
 
-function determineRole(amount, entity) {
-  if (!entity) return 'unknown';
-  const diff = entity.total - amount;
-  if (Math.abs(diff) <= 1.5) return 'full_payment';
-  if (diff > 1.5) return 'advance';
-  return 'overpayment';
-}
+// Everything the uploaded files say, keyed so it can be stored and merged: { kind: { key: record } }.
+const KINDS = ['pine_txn', 'pine_settle', 'pine_refund', 'pine_payout', 'gk_txn', 'gk_settle', 'gk_refund'];
 
-// ── GST (order-level) ───────────────────────────────────────────────────────
-// Mirrors templates/tax-invoice.liquid: flat 3% on a tax-inclusive total (taxable = total/1.03),
-// intra-state → CGST+SGST 1.5% each, inter-state → IGST 3%. Duplicated (not imported from reports.js)
-// to avoid a circular require, since reports.js requires this module.
-
-// GST comes from src/core/tax.js — this module used to carry its own copy that rounded
-// half-paisa amounts DOWN, disagreeing with reports.js by 1p on 4,476 of 1.5M cases.
-const { gstSplit, supplierState } = require('../../core/tax');
-
-// ── Row builder ───────────────────────────────────────────────────────────────
-
-function buildRow(txn, mr) {
-  const m = mr.match;
-  const amount = txn.amount;
-  // GST on the matched order total. ShippingState/CustomSerial are enriched later (a Shopify lookup
-  // for matched refs); the split defaults to intra-state (KA) until the shipping state is known.
-  const orderTotal = m ? m.total : 0;
-  const taxable = orderTotal > 0 ? Math.round((orderTotal / 1.03) * 100) / 100 : 0;
-  const gst = gstSplit(taxable, m && m.state, '');
+function parseFiles(src) {
+  const by = (rows, k) => Object.fromEntries(rows.map(r => [r[k], r]));
+  const extras = loadPineSettlementExtras(src);
   return {
-    _vpa:    txn.vpa || txn.name || '',
-    _name:   txn.name || '',
-    _date:   txn.date,
-    _amount: amount,
-    _entity: m,
-    Source:         txn.source,
-    TxnDate:        fmtDate(txn.date),
-    SettlementDate: fmtDate(txn.settlDate),
-    TxnID:          txn.txnId || txn.paymentId || '',
-    PaymentMode:    txn.paymentMode || '',
-    Cardholder:     txn.name || txn.vpa || '',
-    CardLast4:      txn.cardLast4 || '',
-    GrossAmount:    amount.toFixed(2),
-    Fee:            (txn.fee || 0).toFixed(2),
-    NetPaid:        (txn.netPaid > 0 ? txn.netPaid : amount).toFixed(2),
-    SettlementUTR:  txn.utr || '',
-    OrderRef:       m ? m.ref : (mr.method === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNLINKED'),
-    OrderTotal:     m ? m.total.toFixed(2) : '',
-    TaxableValue:   m ? taxable.toFixed(2) : '',
-    IGST:           m ? gst.igst.toFixed(2) : '',
-    SGST:           m ? gst.sgst.toFixed(2) : '',
-    CGST:           m ? gst.cgst.toFixed(2) : '',
-    ShippingState:  '',
-    CustomSerial:   '',
-    Customer:       m ? m.customer : '',
-    EntityType:     m ? m.type : '',
-    MatchMethod:    mr.method,
-    Confidence:     mr.confidence,
-    Role:           determineRole(amount, m),
-    Notes:          mr.notes || '',
+    pine_txn: by(loadPineTxns(src), 'txnId'), pine_settle: loadMPR(src),
+    pine_refund: extras.refunds, pine_payout: extras.payouts,
+    gk_txn: by(loadGKTxns(src), 'paymentId'), gk_settle: loadGKSettlement(src), gk_refund: loadGKRefunds(src),
   };
 }
 
-// ── Shopify enrichment: shipping province + serial code for matched order refs ──
-// Bounded to the DISTINCT matched order names (low volume). Drafts (#D…) are skipped — their serial
-// isn't minted until completion. Failures degrade gracefully (columns stay blank).
-async function enrichOrderMeta(refs, storeUrl, token) {
-  const map = {};
-  const orderRefs = [...new Set(refs.filter(r => /^#\d+$/.test(r)))];
-  for (const ref of orderRefs) {
-    try {
-      const query = `query($q:String!){ orders(first:1, query:$q){ edges{ node{ shippingAddress{provinceCode} serial: metafield(namespace:"custom", key:"serial_code"){value} } } } }`;
-      const resp = await fetch(`${storeUrl}/admin/api/2024-01/graphql.json`, {
-        method: 'POST',
-        headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, variables: { q: `name:${ref}` } }),
-      });
-      if (!resp.ok) continue;
-      const j = await resp.json();
-      const node = j?.data?.orders?.edges?.[0]?.node;
-      if (node) map[ref] = { shippingState: node.shippingAddress?.provinceCode || '', serial: node.serial?.value || '' };
-    } catch (_) { /* leave blank */ }
+const DATE_KEYS = ['date', 'settlDate', 'txnDate'];
+const revive = (rec) => {
+  const o = { ...rec };
+  for (const k of DATE_KEYS) if (typeof o[k] === 'string') { const d = new Date(o[k]); o[k] = isNaN(d) ? null : d; }
+  return o;
+};
+
+// What the store remembers, overlaid with what the files say now. Records are looked up by their
+// gateway id, so sending a month again restates it and can never count it twice.
+function mergeData(stored, fresh) {
+  const out = {};
+  for (const k of KINDS) {
+    out[k] = {};
+    for (const [key, rec] of Object.entries((stored && stored[k]) || {})) out[k][key] = revive(rec);
+    Object.assign(out[k], fresh[k] || {});
   }
-  return map;
+  return out;
 }
 
-// ── Main ──────────────────────────────────────────────────────────────────────
-
-// `files` (uploaded, [{name, contentBase64}]) takes precedence over `dir` (baked into the
-// image). Passing files is what lets a fresh export reconcile without a rebuild/deploy.
-async function runRecon({ dir, files, storeUrl, token }) {
-  const src = (files && files.length) ? memorySource(files) : diskSource(dir);
-
-  // ── Load Pine Labs ──
-  const pineTxns = loadPineTxns(src);
-  const mprById  = loadMPR(src);
-  for (const t of pineTxns) {
-    const m = mprById[t.txnId];
-    if (m) { t.fee = m.fee; t.netPaid = m.netPaid; t.settlDate = m.settlDate; t.utr = m.utr; }
+// ── Payments and refunds, one list each ──────────────────────────────────────
+function buildTransactions(data) {
+  const txns = [];
+  const terminalReversals = [];
+  const settle = (t, m) => ({ ...t, fee: m ? m.fee : 0, netPaid: m ? m.netPaid : 0, settlDate: m ? m.settlDate : null, utr: m ? m.utr : '' });
+  for (const [id, t] of Object.entries(data.pine_txn)) {
+    if (t.reversal) { terminalReversals.push(t); continue; }
+    txns.push({ ...settle(t, data.pine_settle[id]), id, ref: t.billInvoice || '', isTest: /\btest card\b/i.test(t.name || '') });
   }
-
-  // Union in settlement-only Pine transactions: a SALE that settled (present in
-  // the MPR) but is missing from the "All transactions" export is still real,
-  // collected money — reconstruct it from the MPR so recon never drops it.
-  const pineIds = new Set(pineTxns.map(t => t.txnId));
-  for (const [tid, m] of Object.entries(mprById)) {
-    if (pineIds.has(tid)) continue;
-    const amount = m.gross || (m.netPaid + m.fee);
+  // A sale that settled but is missing from the transactions export is still collected money.
+  for (const [id, m] of Object.entries(data.pine_settle)) {
+    if (data.pine_txn[id]) continue;
+    const amount = m.gross || r2(m.netPaid + m.fee);
     if (isTest(amount)) continue;
-    pineTxns.push({
-      source:      'Pine Labs',
-      txnId:       tid,
-      date:        m.txnDate,
-      settlDate:   m.settlDate,
-      amount,
-      fee:         m.fee,
-      netPaid:     m.netPaid,
-      utr:         m.utr,
-      paymentMode: (m.instrument || 'CARD').toUpperCase(),
-      name:        '',
-      vpa:         m.vpa || '',
-      cardLast4:   m.cardLast4 || '',
-      billInvoice: '',
-    });
+    txns.push({ source: 'Pine Labs', id, txnId: id, date: m.txnDate, settlDate: m.settlDate, amount, fee: m.fee, netPaid: m.netPaid,
+      utr: m.utr, paymentMode: (m.instrument || 'CARD').toUpperCase(), name: '', vpa: m.vpa || '', cardLast4: m.cardLast4 || '', ref: '' });
   }
-
-  // ── Load GoKwik ──
-  const gkTxns    = loadGKTxns(src);
-  const gkSettle  = loadGKSettlement(src);
-  for (const t of gkTxns) {
-    const s = gkSettle[t.paymentId];
-    if (s) { t.fee = s.fee; t.netPaid = s.netPaid; t.settlDate = s.settlDate; t.utr = s.utr; if (s.platformOrderId) t.platformOrderId = s.platformOrderId; }
+  for (const [id, t] of Object.entries(data.gk_txn)) {
+    const m = data.gk_settle[id];
+    txns.push({ ...settle(t, m), id, ref: (m && m.platformOrderId) || t.platformOrderNum || '' });
   }
+  const refunds = [...Object.values(data.pine_refund), ...Object.values(data.gk_refund)];
+  // A refund keyed on the terminal shows up again on the payout. Keep the terminal row only until then.
+  for (const t of terminalReversals) {
+    if (refunds.some(r => r.source === 'Pine Labs' && Math.abs(r.amount - t.amount) <= 1 && t.date && r.date
+      && r.date - t.date >= -86400000 && r.date - t.date <= 20 * 86400000)) continue;
+    refunds.push({ source: 'Pine Labs', id: t.txnId, parentId: '', amount: t.amount, kind: 'REFUND', date: t.date, utr: '', ref: t.billInvoice || '' });
+  }
+  txns.sort((a, b) => (b.date || 0) - (a.date || 0) || String(a.id).localeCompare(String(b.id)));
+  return { txns, refunds };
+}
 
-  // ── Load Shopify ──
-  const shopOrders = loadShopifyOrders(src);
-  const shopDrafts = loadShopifyDrafts(src);
-  const allEntities = [...shopOrders, ...shopDrafts];
-  const entityByRef = Object.fromEntries(allEntities.map(e => [e.ref, e]));
+// ── Documents: orders and paid drafts, from the live Sales report rows ────────
+const cleanName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const asDate = (v) => { if (!v) return null; const d = new Date(String(v).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? null : d; };
 
-  // ── Resolve draft→order via Shopify API ──
-  // Seed the draft→order lookup from EVERY draft we know about, not just the ones a
-  // transaction happens to name. A UPI advance carries no Bill Invoice, so it reaches its
-  // draft by amount+date — under the old seeding that draft was never looked up and its
-  // conversion to a real order stayed invisible, leaving the order looking unpaid.
-  const draftRefs = [...new Set([
-    ...shopDrafts.map(d => d.ref),
-    ...pineTxns.filter(t => t.billInvoice.startsWith('#D')).map(t => t.billInvoice),
-    ...gkTxns.map(t => t.platformOrderId || t.platformOrderNum).filter(r => r.startsWith('#D')),
-  ].filter(Boolean))];
-  const draftToOrder = await buildDraftToOrderMap(draftRefs, storeUrl, token);
-
-  // Register resolved order entities that aren't already in our data
-  for (const [draftName, orderName] of Object.entries(draftToOrder)) {
-    if (!entityByRef[orderName]) {
-      const src = entityByRef[draftName];
-      if (src) {
-        const clone = { ...src, ref: orderName, type: 'order(from draft)' };
-        entityByRef[orderName] = clone;
-        allEntities.push(clone);
-      }
+function docsFromSales(rows, { ledger = [], ignore = [], archived = [] } = {}) {
+  const skip = new Set(ignore.map(cleanName).filter(Boolean));
+  const docs = new Map(), ignored = new Set(), superseded = new Set();
+  for (const r of rows) {
+    const ref = r.order_name || r.draft_name;
+    if (!ref) continue;
+    if (r.order_name && r.draft_name) superseded.add(r.draft_name);
+    if (skip.has(cleanName(r.customer))) { ignored.add(ref); if (r.draft_name) ignored.add(r.draft_name); continue; }
+    let d = docs.get(ref);
+    if (!d) {
+      const m = r._meta || {};
+      d = { ref, type: r.order_name ? 'order' : 'draft', draftRef: r.order_name ? r.draft_name || '' : '', customer: r.customer || '',
+        date: asDate(m.createdAt), draftDate: asDate(m.draftCreatedAt), phone: m.phone || '',
+        paid: money(r.amount_paid), net: money(r.net_to_collect), mode: r.payment_mode || '',
+        legs: (m.legs || []).filter(l => l.type !== 'cad_advance' || !offGateway(l.mode)).map(l => ({ slot: l.slot, value: r2(l.value), mode: l.mode || '', date: asDate(l.date) })),
+        refunds: (m.refunds || []).map(l => ({ value: r2(l.value), mode: l.mode || '', date: asDate(l.date), utr: l.ref || '' })),
+        total: 0, taxable: 0, igst: 0, sgst: 0, cgst: 0, shippingState: r.shipping_state || '', serial: r.custom_serial || '' };
+      docs.set(ref, d);
     }
+    d.total = r2(d.total + money(r.net_sales)); d.taxable = r2(d.taxable + money(r.taxable_value));
+    d.igst = r2(d.igst + money(r.igst)); d.sgst = r2(d.sgst + money(r.sgst)); d.cgst = r2(d.cgst + money(r.cgst));
   }
-
-  // What the middleware recorded as collected against each order (custom.amount_paid +
-  // amount_paid_final). This is often the ONLY place the actually-swiped figure exists: a
-  // card can be run for the pre-discount amount, so the settled sum equals neither the
-  // order total nor its balance. Degrades silently — it only ever adds a candidate.
-  await Promise.all(allEntities
-    .filter(e => /^#\d+$/.test(e.ref))
-    .map(async (e) => {
-      if (!storeUrl || !token) return;
-      try {
-        const query = `query($q:String!){ orders(first:1, query:$q){ edges{ node{
-          paid: metafield(namespace:"custom", key:"amount_paid"){ value }
-          paidFinal: metafield(namespace:"custom", key:"amount_paid_final"){ value } } } } }`;
-        const resp = await fetch(`${storeUrl}/admin/api/2024-01/graphql.json`, {
-          method: 'POST',
-          headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query, variables: { q: `name:${e.ref}` } }),
-        });
-        if (!resp.ok) return;
-        const n = (await resp.json())?.data?.orders?.edges?.[0]?.node;
-        if (!n) return;
-        // amount_paid is the cumulative sum of the installment legs, so it stands alone.
-        // amount_paid_final is legacy and pinned to 0 — added only so a document written before the
-        // installment migration, which still splits the two, reconciles to the same figure.
-        const sum = (parseFloat(n.paid?.value) || 0) + (parseFloat(n.paidFinal?.value) || 0);
-        if (sum > 0) e.amountPaid = sum;
-      } catch (_) { /* enrichment only */ }
-    }));
-
-  // ── First pass: match each transaction ──
-  const rows = [];
-
-  const resolveRef = ref => draftToOrder[ref] || ref;
-
-  const matchPine = t => {
-    if (t.billInvoice) {
-      const resolved = resolveRef(t.billInvoice);
-      const entity = entityByRef[resolved] || entityByRef[t.billInvoice];
-      if (entity) return { method: 'BILL_INVOICE', match: entity, confidence: 'HIGH', notes: '' };
-      // Draft not resolved via API — fall back to amount+date
-      const fb = matchByAmountDate(t, allEntities);
-      if (fb.match) { fb.notes = `${t.billInvoice} via amount-date (draft ref unresolved)`; return fb; }
-      return { method: 'BILL_INVOICE', match: null, confidence: 'LOW', notes: `${t.billInvoice} not in report data` };
+  // Drafts that took money and have since been deleted live on only in what we stored.
+  for (const a of archived) {
+    if (docs.has(a.ref) || superseded.has(a.ref) || ignored.has(a.ref) || skip.has(cleanName(a.customer))) continue;
+    docs.set(a.ref, { ...a, date: asDate(a.date), draftDate: asDate(a.draftDate), archived: true,
+      legs: (a.legs || []).map(l => ({ ...l, date: asDate(l.date) })), refunds: (a.refunds || []).map(l => ({ ...l, date: asDate(l.date) })) });
+  }
+  // The refund ledger: a refund whose draft never became an order is on no sales row at all.
+  const live = new Map([...docs.values()].flatMap(d => [[d.ref, d], ...(d.draftRef ? [[d.draftRef, d]] : [])]));
+  for (const i of ledger) {
+    if (i.instrument_type !== 'refund' || i.status === 'voided' || !i.source_order_name) continue;
+    const value = money(i.value), date = asDate(i.refunded_at || i.issued_at);
+    if (skip.has(cleanName(i.customer_name)) || ignored.has(i.source_order_name)) { ignored.add(i.source_order_name); continue; }
+    let d = live.get(i.source_order_name);
+    if (!d) {
+      d = { ref: i.source_order_name, type: 'refunded draft', draftRef: '', customer: i.customer_name || '', date,
+        draftDate: date && new Date(date.getTime() - 60 * 86400000), paid: value, net: value, mode: i.refund_mode || '', legs: [], refunds: [],
+        total: 0, taxable: 0, igst: 0, sgst: 0, cgst: 0, shippingState: '', serial: '' };
+      docs.set(d.ref, d); live.set(d.ref, d);
     }
-    return matchByAmountDate(t, allEntities);
+    if (!d.refunds.some(r => Math.abs(r.value - value) <= 1.5)) d.refunds.push({ value, mode: i.refund_mode || '', date, utr: i.gateway_ref || '' });
+  }
+  return { docs: [...docs.values()], ignored };
+}
+
+// ── Output ───────────────────────────────────────────────────────────────────
+const f2 = (v) => (Number(v) || 0).toFixed(2);
+
+function role(amount, doc, parts) {
+  if (!doc || doc.missing) return 'unknown';
+  if (parts.length > 1) return 'multi_document';
+  if (Math.abs(doc.net - amount) <= 1.5) return 'full_payment';
+  return amount > doc.net + 1.5 ? 'overpayment' : 'part_payment';
+}
+
+function paymentRow(t, link, suggestion) {
+  const parts = (link && link.parts) || [];
+  const doc = parts[0] && parts[0].doc;
+  const known = doc && !doc.missing;
+  const ref = t.isTest && !link ? 'TEST' : parts.length ? parts.map(p => p.doc.ref).join(' + ') : 'UNLINKED';
+  const review = t.isTest && !link ? 'TEST'
+    : ref === 'UNLINKED' ? (link ? 'OK' : 'TO DO')
+    : (link.confidence === 'LOW' || link.fix || (doc && doc.missing) || /recorded as .* paid by/.test(link.notes)) ? 'CHECK' : 'OK';
+  return {
+    Source: t.source, TxnType: 'PAYMENT', TxnDate: fmtDate(t.date), SettlementDate: fmtDate(t.settlDate), TxnID: t.id,
+    PaymentMode: t.paymentMode || '', Cardholder: t.name && t.name !== 'null' ? t.name : (t.vpa || ''), CardLast4: t.cardLast4 || '',
+    GrossAmount: f2(t.amount), Fee: f2(t.fee), NetPaid: t.utr ? f2(t.netPaid) : '', SettlementUTR: t.utr || '',
+    OrderRef: ref, Review: review, Suggestion: ref === 'UNLINKED' && !link ? suggestion || '' : '',
+    Customer: known ? doc.customer : '', OrderTotal: known ? f2(doc.total) : '', NetToCollect: known ? f2(doc.net) : '',
+    TaxableValue: known ? f2(doc.taxable) : '', IGST: known ? f2(doc.igst) : '', SGST: known ? f2(doc.sgst) : '', CGST: known ? f2(doc.cgst) : '',
+    ShippingState: known ? doc.shippingState : '', CustomSerial: known ? doc.serial : '', EntityType: known ? doc.type : '',
+    MatchMethod: (link && link.method) || (ref === 'TEST' ? 'TEST' : 'UNLINKED'), Confidence: (link && link.confidence) || 'NONE',
+    Role: t.isTest ? 'test' : role(t.amount, doc, parts), Notes: (link && link.notes) || (t.isTest ? 'Terminal test card' : 'No recorded instalment fits'),
+    // What the sheet compares OrderRef against to see that the accountant changed it.
+    SystemRef: ref, SystemReview: review,
   };
+}
 
-  const matchGK = t => {
-    const ref = t.platformOrderId || t.platformOrderNum;
-    if (ref.startsWith('#D')) {
-      const resolved = resolveRef(ref);
-      const entity = entityByRef[resolved] || entityByRef[ref];
-      if (entity) return { method: 'DRAFT_REF', match: entity, confidence: 'HIGH', notes: '' };
-      // Fall back to amount+date
-      const fb = matchByAmountDate(t, allEntities);
-      if (fb.match) { fb.notes = `${ref} via amount-date (draft ref unresolved)`; return fb; }
-      return { method: 'DRAFT_REF', match: null, confidence: 'LOW', notes: `${ref} not in report data` };
-    }
-    if (ref.startsWith('#')) {
-      const entity = entityByRef[ref];
-      return entity
-        ? { method: 'ORDER_REF', match: entity, confidence: 'HIGH', notes: '' }
-        : { method: 'ORDER_REF', match: null, confidence: 'LOW', notes: `${ref} not in provided Shopify report` };
-    }
-    return matchByAmountDate(t, allEntities);
-  };
+const REFUND_STATUS = {
+  MATCHED: 'Matched', UNRECORDED: 'Not recorded in Shopify', NOT_SEEN: 'Recorded, not seen in gateway',
+  PENDING: 'Recorded, settlement file not in yet', OUTSIDE: 'Paid back outside the gateway', TEST: 'Test order',
+};
 
-  for (const t of pineTxns) rows.push(buildRow(t, matchPine(t)));
-  for (const t of gkTxns)   rows.push(buildRow(t, matchGK(t)));
-
-  // ── Second pass: VPA cross-reference for remaining UNLINKED ──
-  // If an unlinked txn shares a VPA/name with an already-matched txn → borrow that match
-  for (const row of rows) {
-    if (row.OrderRef !== 'UNLINKED' && row.OrderRef !== 'AMBIGUOUS') continue;
-    const vpa = (row._vpa || '').toLowerCase();
-    if (!vpa || vpa === 'null' || /^\*+\d{4}$/.test(vpa)) continue; // skip masked card numbers
-    for (const other of rows) {
-      if (other === row || !other._entity) continue;
-      if ((other._vpa || '').toLowerCase() === vpa) {
-        const m = other._entity;
-        row._entity       = m;
-        row.OrderRef      = m.ref;
-        row.OrderTotal    = m.total.toFixed(2);
-        row.Customer      = m.customer;
-        row.EntityType    = m.type;
-        row.MatchMethod   = 'VPA_CROSS_REF';
-        row.Confidence    = 'MEDIUM';
-        row.Role          = determineRole(parseFloat(row.GrossAmount), m);
-        row.Notes         = 'Matched via shared VPA/UPI ID';
-        break;
-      }
-    }
-  }
-
-  // ── Third pass: payer-agnostic split-payment combinations ──
-  // Orders are often paid in installments across different cards / UPI IDs / dates
-  // (a deposit at draft time + the balance on delivery, weeks apart). Test whether
-  // any SUBSET of the still-unlinked legs SUMS to an order/draft total, with every
-  // leg within a window of the order date. Payer identity is NOT required.
-  // Uniqueness-guarded (the sum must match exactly one entity) and capped for cost;
-  // LOW confidence, since amounts — not identity — drive the link.
-  const SPLIT_WINDOW_DAYS = 35; // allows deposits made weeks before the order is finalised
-  const MAX_LEGS = 3;
-  const isUnlinked = row => row.OrderRef === 'UNLINKED' || row.OrderRef === 'AMBIGUOUS';
-  const comboSum   = combo => combo.reduce((s, l) => s + parseFloat(l.GrossAmount), 0);
-  const combinations = (arr, k) => {
-    const res = [];
-    const rec = (start, cur) => {
-      if (cur.length === k) { res.push(cur.slice()); return; }
-      for (let i = start; i < arr.length; i++) { cur.push(arr[i]); rec(i + 1, cur); cur.pop(); }
+function refundRows(refundLinks, { lastSettled, ignored, instruments }) {
+  return refundLinks.map(({ gateway: g, parent, doc, recorded: rec }) => {
+    const mode = (rec && rec.mode) || '';
+    const last = /online|kwik/i.test(mode) ? lastSettled.GoKwik : lastSettled['Pine Labs'];
+    const status = g ? (rec ? REFUND_STATUS.MATCHED : (!doc && ignored.has(g.ref)) ? REFUND_STATUS.TEST : REFUND_STATUS.UNRECORDED)
+      : offGateway(mode) ? REFUND_STATUS.OUTSIDE
+      : (!last || (rec.date && rec.date > last)) ? REFUND_STATUS.PENDING : REFUND_STATUS.NOT_SEEN;
+    const ref = doc ? doc.ref : (g && g.ref) || '';
+    const amount = g ? g.amount : rec.value;
+    const twin = status === REFUND_STATUS.NOT_SEEN && instruments.find(i => i.instrument_type === 'voucher' && i.status !== 'voided'
+      && i.source_order_name === ref && Math.abs(money(i.value) - amount) <= 1.5);
+    return {
+      OrderRef: ref || 'UNLINKED', Customer: doc ? doc.customer : '', Amount: f2(amount), Status: status,
+      Source: g ? g.source : '', Kind: g ? g.kind : 'REFUND',
+      RecordedOn: rec ? fmtDate(rec.date) : '', RecordedMode: mode, RecordedUTR: rec ? rec.utr || '' : '',
+      GatewayDate: g ? fmtDate(g.date) : '', GatewayUTR: g ? g.utr : '', RefundID: g ? g.id : '',
+      OriginalTxnID: g ? g.parentId : '', OriginalAmount: parent ? f2(parent.amount) : '', OriginalDate: parent ? fmtDate(parent.date) : '',
+      Notes: twin ? `Voucher ${twin.serial_code} for the same amount was issued on ${ref}. If the customer took the voucher, no money went back.` : '',
     };
-    rec(0, []);
-    return res;
-  };
+  }).sort((a, b) => (b.GatewayDate || b.RecordedOn).localeCompare(a.GatewayDate || a.RecordedOn));
+}
 
-  const entitiesByDate = [...allEntities].sort((a, b) =>
-    fmtDate(a.date).localeCompare(fmtDate(b.date)) || a.ref.localeCompare(b.ref));
-  for (const e of entitiesByDate) {
-    const pool = rows.filter(r => isUnlinked(r) && r._date && daysDiff(r._date, e.date) <= SPLIT_WINDOW_DAYS);
-    if (pool.length < 2) continue;
-    let combo = null;
-    for (let size = 2; size <= Math.min(pool.length, MAX_LEGS) && !combo; size++) {
-      for (const c of combinations(pool, size)) {
-        const s = comboSum(c);
-        // uniqueness: this sum must reconcile to exactly one entity, else skip
-        if (Math.abs(s - e.total) <= 1.5 && allEntities.filter(x => Math.abs(x.total - s) <= 1.5).length === 1) {
-          combo = c; break;
-        }
-      }
-    }
-    if (!combo) continue;
-    const total = comboSum(combo);
-    let span = 0;
-    for (const a of combo) for (const b of combo) span = Math.max(span, daysDiff(a._date, b._date));
-    const taxable = e.total > 0 ? Math.round((e.total / 1.03) * 100) / 100 : 0;
-    const gst = gstSplit(taxable, e.state, '');
-    combo.forEach((l, i) => {
-      l._entity      = e;
-      l.OrderRef     = e.ref;
-      l.OrderTotal   = e.total.toFixed(2);
-      l.TaxableValue = taxable.toFixed(2);
-      l.IGST         = gst.igst.toFixed(2);
-      l.SGST         = gst.sgst.toFixed(2);
-      l.CGST         = gst.cgst.toFixed(2);
-      l.Customer     = e.customer;
-      l.EntityType   = e.type;
-      l.MatchMethod  = 'SPLIT_PAYMENT';
-      l.Confidence   = 'LOW';
-      l.Role         = 'split_payment';
-      l.Notes        = `Leg ${i + 1}/${combo.length} of split (sum Rs${total.toFixed(2)} = ${e.ref}, legs span ${span.toFixed(0)}d)`;
-    });
+// One line per bank credit: what the payments and refunds say it should be, and what was paid.
+function payoutRows(data, refunds) {
+  const payouts = data.pine_payout;
+  const by = {};
+  const at = (utr, source) => by[utr] || (by[utr] = { source, utr, date: null, n: 0, gross: 0, fee: 0, net: 0, refund: 0 });
+  // Straight from the settlement files, test swipes included, because the bank credit includes them.
+  for (const [source, rows] of [['Pine Labs', data.pine_settle], ['GoKwik', data.gk_settle]]) for (const m of Object.values(rows)) {
+    if (!m.utr) continue;
+    const p = at(m.utr, source);
+    p.n++; p.net += m.netPaid; p.fee += m.fee; p.gross += m.gross || m.netPaid + m.fee; p.date = p.date || m.settlDate;
   }
-
-  // ── Fourth pass: roll a converted draft's payments up into the order it became ──
-  // Shopify completes a draft in place, so the advance is filed under #Dxxx while the
-  // balance is collected against #NNNN. They are the same sale. draftToOrder is the
-  // authoritative link (draft_order.order_id), so re-point the draft legs at the order.
-  const applyEntity = (row, e, method, confidence, notes) => {
-    const taxable = e.total > 0 ? Math.round((e.total / 1.03) * 100) / 100 : 0;
-    const gst = gstSplit(taxable, e.state, '');
-    row._entity      = e;
-    row.OrderRef     = e.ref;
-    row.OrderTotal   = e.total.toFixed(2);
-    row.TaxableValue = taxable.toFixed(2);
-    row.IGST = gst.igst.toFixed(2); row.SGST = gst.sgst.toFixed(2); row.CGST = gst.cgst.toFixed(2);
-    row.Customer     = e.customer;
-    row.EntityType   = e.type;
-    row.MatchMethod  = method;
-    row.Confidence   = confidence;
-    row.Notes        = notes;
-  };
-
-  for (const row of rows) {
-    if (!row._entity || row._entity.type !== 'draft') continue;
-    const orderName = draftToOrder[row._entity.ref];
-    const order = orderName && entityByRef[orderName];
-    if (!order) continue;
-    const draftRef = row._entity.ref;
-    applyEntity(row, order, row.MatchMethod, row.Confidence,
-      [row.Notes, `Paid against ${draftRef}, which converted to ${orderName}`].filter(Boolean).join('; '));
-    row.Role = determineRole(parseFloat(row.GrossAmount), order);
-  }
-
-  // ── Fifth pass: close an order's REMAINING balance ──
-  // With the advance now attributed to the order, an order can be part-paid. A single
-  // unlinked leg equal to what is still outstanding is the balance payment — this is what
-  // links an advance taken in one month to the settlement collected in the next.
-  const paidFor = ref => rows
-    .filter(r => r._entity && r._entity.ref === ref)
-    .reduce((s, r) => s + parseFloat(r.GrossAmount), 0);
-  const balanceOf = e => e.total - paidFor(e.ref);
-
-  for (const e of entitiesByDate) {
-    const bal = balanceOf(e);
-    if (bal <= 1.5) continue;
-    // the balance must be unambiguous across open documents
-    if (entitiesByDate.filter(x => x !== e && Math.abs(balanceOf(x) - bal) <= 1.5).length) continue;
-    const hits = rows.filter(r => isUnlinked(r) && r._date
-      && daysDiff(r._date, e.date) <= SPLIT_WINDOW_DAYS
-      && Math.abs(parseFloat(r.GrossAmount) - bal) <= 1.5);
-    if (hits.length !== 1) continue;
-    applyEntity(hits[0], e, 'BALANCE_MATCH', 'MEDIUM',
-      `Closes ${e.ref} balance of Rs${bal.toFixed(2)} outstanding after earlier payment(s)`);
-    hits[0].Role = 'final_payment';
-  }
-
-  // ── Sixth pass: one payment covering several documents ──
-  // The mirror of the split pass. A single card swipe can settle an order AND take an
-  // advance on a second draft in one go (Rs102,394 = #1067 Rs77,394 + #D189 Rs25,000).
-  // Find a unique combination of documents whose OUTSTANDING balances sum to the payment.
-  // The row stays one row — it reports the primary document and names the rest.
-  for (const row of rows) {
-    if (!isUnlinked(row) || !row._date) continue;
-    const amt = parseFloat(row.GrossAmount);
-    const open = entitiesByDate.filter(e =>
-      balanceOf(e) > 1.5 && daysDiff(row._date, e.date) <= SPLIT_WINDOW_DAYS);
-    if (open.length < 2) continue;
-    // Amounts alone are far too weak here: several small same-valued documents produce
-    // coincidental sums (two Rs5,000 CAD advances "explaining" an unrelated Rs10,000 leg).
-    // One swipe covering several documents means ONE customer paying for several things,
-    // so every document in the combination must be the same named customer.
-    const sameCustomer = (c) => {
-      const names = c.map(e => (e.customer || '').trim().toLowerCase());
-      if (names.some(n => !n)) return false;
-      if (!names.every(n => n === names[0] || nameSim(n, names[0]) >= 0.8)) return false;
-      // And the person who actually paid must be that customer. Without this, one
-      // customer's swipe can be "explained" by another customer's documents that happen
-      // to sum to the same figure (Rs40,000 from RU CHATTERJI vs two Ginisha drafts).
-      const payer = (row._name || '').trim();
-      if (payer && payer.toLowerCase() !== 'null') {
-        return names.some(n => nameSim(payer, n) >= 0.5);
-      }
-      return true;
+  for (const pay of Object.values(payouts)) at(pay.utr, pay.source);
+  for (const g of refunds) if (g.utr) { const p = at(g.utr, g.source); p.refund += g.amount; p.date = p.date || g.date; }
+  // Rs1 terminal tests settle on their own line; nobody needs to reconcile those.
+  return Object.values(by).filter(p => p.gross >= 50 || p.refund || (payouts[p.utr] && payouts[p.utr].paid >= 50)).map(p => {
+    const pay = payouts[p.utr];
+    const other = pay ? pay.other : 0;
+    const expected = r2(p.net - p.refund - other);
+    const diff = pay ? r2(pay.paid - expected) : null;
+    return {
+      SettlementUTR: p.utr, Source: p.source, PayoutDate: fmtDate((pay && pay.date) || p.date), Payments: p.n,
+      Gross: f2(p.gross), Fees: f2(p.fee), Refunds: f2(p.refund), OtherDeductions: f2(other), ExpectedPayout: f2(expected),
+      PaidToBank: pay ? f2(pay.paid) : '', Difference: diff == null ? '' : f2(diff),
+      // GoKwik's report has no payout total, so its line is the figure to look for in the bank.
+      Status: diff == null ? 'Check against bank' : Math.abs(diff) <= 1 ? 'OK' : 'DIFFERENCE',
     };
-    // What a single document could plausibly have taken in this swipe: its outstanding
-    // balance, its total, its gross (discount recorded after the card was run), or a
-    // recorded advance on a draft. Any of these is a legitimate settled figure.
-    const payable = (e) => [...new Set([balanceOf(e), e.total, e.gross, e.advance_paid, e.amountPaid]
-      .filter(v => typeof v === 'number' && isFinite(v) && v > 1.5)
-      .map(v => Math.round(v * 100) / 100))];
+  }).sort((a, b) => b.PayoutDate.localeCompare(a.PayoutDate));
+}
 
-    let combo = null, ambiguous = false;
-    for (let size = 2; size <= Math.min(open.length, MAX_LEGS) && !combo; size++) {
-      const fits = [];
-      for (const c of combinations(open, size)) {
-        if (!sameCustomer(c)) continue;
-        // try every mix of plausible amounts across the documents in this combination
-        let acc = [[]];
-        for (const e of c) acc = acc.flatMap(pre => payable(e).map(v => [...pre, { e, v }]));
-        for (const pick of acc) {
-          if (Math.abs(pick.reduce((s, p) => s + p.v, 0) - amt) <= 1.5) fits.push(pick);
-        }
-      }
-      if (fits.length === 1) combo = fits[0];
-      else if (fits.length > 1) { ambiguous = true; break; }
-    }
-    if (ambiguous || !combo) continue;
-    const sorted = [...combo].sort((a, b) => b.v - a.v);
-    applyEntity(row, sorted[0].e, 'MULTI_DOC_PAYMENT', 'MEDIUM',
-      `One payment of Rs${amt.toFixed(2)} covers ${sorted.map(p => `${p.e.ref} Rs${p.v.toFixed(2)}`).join(' + ')}`);
-    row.Role = 'multi_document';
-    row.OrderRef = sorted.map(p => p.e.ref).join(' + ');
+const monthOf = (d) => (d ? fmtDate(d).slice(0, 7) : '');
+
+// Recorded as card, UPI or link, in a month whose gateway file we have, yet no payment arrived.
+function missingPayments(slots, txns) {
+  const have = { 'Pine Labs': new Set(), GoKwik: new Set() };
+  for (const t of txns) have[t.source].add(monthOf(t.date));
+  return slots.filter(s => !offGateway(s.mode) && !s.doc.archived && s.mode && s.left > 2).map(s => {
+    const src = /online|kwik/i.test(s.mode) ? 'GoKwik' : 'Pine Labs';
+    const when = s.date || s.doc.draftDate || s.doc.date;
+    return { s, src, when };
+  }).filter(x => x.when && have[x.src].has(monthOf(x.when)))
+    .map(({ s, src, when }) => ({ Check: 'Recorded, no payment found', Ref: s.doc.ref, Customer: s.doc.customer, Date: fmtDate(when), Amount: f2(s.left),
+      Detail: `${s.legacy ? 'Amount paid' : `Instalment ${s.slot}`} (${s.mode}) has no ${src} payment` }));
+}
+
+// Which of the four files each month folder holds. Names arrive as "2026-11/All transactions….csv".
+const FILE_TYPES = [
+  ['Pine All transactions', /all transactions.*\.csv$/i], ['Pine MPR', /mpr.*\.xlsx$/i],
+  ['GoKwik transaction-report', /transaction-report.*\.csv$/i], ['GoKwik settlement_v2', /settlement_v2.*\.csv$/i],
+];
+function missingFiles(names) {
+  const months = {};
+  for (const n of names) { const m = /^(\d{4}-\d{2})[^/]*\//.exec(n); if (m) (months[m[1]] = months[m[1]] || []).push(n); }
+  return Object.keys(months).sort().flatMap(m => FILE_TYPES.filter(([, re]) => !months[m].some(n => re.test(n)))
+    .map(([label]) => ({ Check: 'File missing', Ref: m, Customer: '', Date: '', Amount: '', Detail: `Folder ${m} has no ${label} file` })));
+}
+
+/**
+ * Pure: parsed gateway data + documents → the four tables the sheet shows.
+ * `data` from mergeData, `docs`/`ignored` from docsFromSales, `overrides` { txnId: '#1078' }.
+ */
+function reconcile({ data, docs, ignored = new Set(), overrides = {}, instruments = [], fileNames = [] }) {
+  const { txns, refunds } = buildTransactions(data);
+  const res = matchAll({ txns, refunds, docs, overrides });
+  const payments = txns.map(t => paymentRow(t, res.links.get(t.id), res.suggestions.get(t.id)));
+
+  const lastSettled = {};
+  for (const t of txns) if (t.settlDate && !(lastSettled[t.source] > t.settlDate)) lastSettled[t.source] = t.settlDate;
+  const refundList = refundRows(res.refundLinks, { lastSettled, ignored, instruments });
+  const payouts = payoutRows(data, refunds);
+
+  // The refund sits in the ledger as a negative line, so the column adds up to what reached the bank.
+  const refundLines = res.refundLinks.filter(x => x.gateway).map(({ gateway: g, parent, doc, recorded }) => ({
+    ...Object.fromEntries(Object.keys(payments[0] || paymentRow({ source: '', id: '', amount: 0 }, null)).map(k => [k, ''])),
+    Source: g.source, TxnType: g.kind, TxnDate: fmtDate(g.date), SettlementDate: fmtDate(g.date), TxnID: g.id,
+    PaymentMode: parent ? parent.paymentMode : '', Cardholder: parent ? parent.name || parent.vpa || '' : '', CardLast4: parent ? parent.cardLast4 || '' : '',
+    GrossAmount: f2(-g.amount), Fee: f2(0), NetPaid: f2(-g.amount), SettlementUTR: g.utr,
+    OrderRef: doc ? doc.ref : g.ref || 'UNLINKED', SystemRef: doc ? doc.ref : g.ref || 'UNLINKED', SystemReview: recorded || (!doc && ignored.has(g.ref)) ? 'OK' : 'CHECK', Customer: doc ? doc.customer : '',
+    Review: recorded || (!doc && ignored.has(g.ref)) ? 'OK' : 'CHECK', MatchMethod: parent ? 'REFUND_OF_PAYMENT' : 'REFUND', Confidence: parent ? 'HIGH' : 'LOW', Role: 'refund',
+    Notes: `Taken out of payout ${g.utr}${parent ? `; refunds payment ${parent.id} of ${fmtDate(parent.date)}` : ''}${recorded ? '' : '; not recorded in Shopify'}`,
+  }));
+
+  const rows = [...payments, ...refundLines].sort((a, b) => b.TxnDate.localeCompare(a.TxnDate) || (a.Role === 'refund') - (b.Role === 'refund'));
+  const checks = [
+    ...payments.filter(r => r.Review === 'TO DO' || r.Review === 'CHECK').map(r => ({
+      Check: r.Review === 'TO DO' ? 'Payment not linked' : 'Confirm this link', Ref: r.OrderRef, Customer: r.Customer || r.Cardholder,
+      Date: r.TxnDate, Amount: r.GrossAmount, Detail: [r.TxnID, r.Suggestion || r.Notes].filter(Boolean).join(': ') })),
+    ...refundList.filter(r => [REFUND_STATUS.UNRECORDED, REFUND_STATUS.NOT_SEEN].includes(r.Status)).map(r => ({
+      Check: `Refund: ${r.Status.toLowerCase()}`, Ref: r.OrderRef, Customer: r.Customer, Date: r.GatewayDate || r.RecordedOn, Amount: r.Amount, Detail: r.Notes || r.RefundID })),
+    ...payouts.filter(p => p.Status === 'DIFFERENCE').map(p => ({
+      Check: 'Payout does not add up', Ref: p.SettlementUTR, Customer: p.Source, Date: p.PayoutDate, Amount: p.Difference, Detail: `Expected ${p.ExpectedPayout}, paid ${p.PaidToBank}` })),
+    ...missingPayments(res.openSlots, txns),
+    ...missingFiles(fileNames),
+  ];
+  return { rows, refunds: refundList, payouts, checks };
+}
+
+// Refund standing per document, for the Sales and Adjustments reports.
+function refundIndex(refundList) {
+  const out = {};
+  for (const r of refundList) {
+    const o = out[r.OrderRef] || (out[r.OrderRef] = { settled: 0, status: [] });
+    if (r.GatewayDate) o.settled = r2(o.settled + Number(r.Amount));
+    if (!o.status.includes(r.Status)) o.status.push(r.Status);
   }
-
-  // ── Enrich matched orders with shipping state + serial, then refine the GST split ──
-  const meta = await enrichOrderMeta(rows.map(r => r.OrderRef), storeUrl, token);
-  for (const row of rows) {
-    const e = meta[row.OrderRef];
-    if (!e) continue;
-    row.ShippingState = e.shippingState || '';
-    row.CustomSerial  = e.serial || '';
-    if (row.OrderTotal && e.shippingState) {
-      const taxable = parseFloat(row.TaxableValue) || 0;
-      const gst = gstSplit(taxable, row._entity && row._entity.state, e.shippingState);
-      row.IGST = gst.igst.toFixed(2); row.SGST = gst.sgst.toFixed(2); row.CGST = gst.cgst.toFixed(2);
-    }
-  }
-
-  // Strip internal fields
-  return rows.map(({ _vpa, _name, _entity, _date, _amount, ...clean }) => clean);
+  return out;
 }
 
 // ── CSV serialiser ────────────────────────────────────────────────────────────
@@ -923,4 +589,4 @@ function toCSV(rows) {
   return [hdrs.join(','), ...rows.map(r => hdrs.map(h => esc(r[h])).join(','))].join('\n');
 }
 
-module.exports = { runRecon, toCSV, diskSource, memorySource };
+module.exports = { KINDS, parseFiles, mergeData, docsFromSales, reconcile, refundIndex, toCSV, diskSource, memorySource };

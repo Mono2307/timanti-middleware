@@ -5,14 +5,13 @@
 //
 //   • buildSalesReport   — stitched, line-item SALES view (open/partial drafts + completed orders)
 //   • buildSerialCounters — counter/summary view: minted serials per use case + current counter
-//   • runRecon / toCSV   — payment reconciliation (re-exported from ./recon)
+//   (payment reconciliation lives in ./recon, ./recon_match and ./recon_run)
 //
 // The server passes a `deps` bag ({ axios, storeUrl, token, supabase, serialization }) so this
 // module carries no env wiring of its own. GST/HSN/serial derivations mirror templates/tax-invoice.liquid
 // so the reports tie out to the printed invoices.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const { runRecon, toCSV: reconToCSV } = require('./recon');
 const { readInstallments, installmentModes } = require('../payments/installments');
 const { readRefunds } = require('../payments/refunds');
 const S = require('../payments/buy-plan/schedule');
@@ -271,7 +270,7 @@ function savingsColumns(splan, legs, today) {
 }
 const NO_GST = { gross_sales: '', discount: '', net_sales: '', taxable_value: '', igst: '', sgst: '', cgst: '' };
 
-function collectClosedPlans({ from, to }, rows, plans) {
+function collectClosedPlans({ from, to }, rows, plans, { withMeta } = {}) {
   const today = todayIst();
   const inWindow = (d) => (!from || d >= from) && (!to || d <= to);
   for (const plan of plans.all) {
@@ -286,6 +285,7 @@ function collectClosedPlans({ from, to }, rows, plans) {
       li => !((li.title || '').toLowerCase().includes('discount') && parseFloat(li.price) < 0));
     (lines.length ? lines : [{}]).forEach((li, idx) => {
       rows.push({
+        ...(withMeta && idx === 0 ? { _meta: { createdAt: plan.start_date, legs, refunds: [] } } : {}),
         stage: 'plan-closed',
         sale_kind: 'buy plan',
         payment_type: `buy plan · closed (${plan.closed_reason || plan.status})`,
@@ -322,6 +322,8 @@ function collectClosedPlans({ from, to }, rows, plans) {
 // originating draft by walking the completed drafts and indexing them by order_id.
 // Keyed by the numeric order id, which is what `draft_order.order_id` holds.
 
+const draftPhone = (d) => String((d.customer && d.customer.phone) || d.shipping_address?.phone || d.billing_address?.phone || '').replace(/\D/g, '').slice(-10);
+
 async function buildOrderToDraftMap(deps) {
   const { axios, storeUrl, token } = deps;
   const map = {};
@@ -334,7 +336,7 @@ async function buildOrderToDraftMap(deps) {
       resp = await axios.get(pageUrl, { headers: { 'X-Shopify-Access-Token': token }, timeout: 30000 });
     } catch (_) { break; }   // lineage is enrichment — never fail the whole report over it
     for (const d of (resp.data.draft_orders || [])) {
-      if (d.order_id) map[String(d.order_id)] = { name: d.name || '', id: String(d.id) };
+      if (d.order_id) map[String(d.order_id)] = { name: d.name || '', id: String(d.id), createdAt: d.created_at || '', phone: draftPhone(d) };
     }
     const link = resp.headers['link'] || '';
     const next = link.match(/<([^>]+)>;\s*rel="next"/);
@@ -430,6 +432,7 @@ async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plan
           storeState, shipState,
         });
         rows.push({
+          ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: n.createdAt, draftCreatedAt: origin.createdAt || '', phone: origin.phone || '', legs, refunds: refundLegs } } : {}),
           stage,
           // order · buy plan (a plan's draft converted). An order is never a savings plan.
           sale_kind:     plan ? 'buy plan' : 'order',
@@ -568,7 +571,8 @@ async function collectDrafts(deps, { from, to }, rows, plans = NO_PLANS, savings
   }
 
   // Category, for every product across the window, in one batched pass.
-  const productTypes = await fetchProductTypes(deps, qualifying.flatMap(
+  // Recon (withMeta) needs the money, not the category or the staff name, so it skips both lookups.
+  const productTypes = deps.withMeta ? {} : await fetchProductTypes(deps, qualifying.flatMap(
     d => (d.line_items || []).map(li => li.product_id)));
 
   // Sales staff, one metafield read per draft. Bounded concurrency: unbounded Promise.all over a
@@ -577,7 +581,7 @@ async function collectDrafts(deps, { from, to }, rows, plans = NO_PLANS, savings
   // that one cell, never the report.
   const staffByDraft = {};
   const CONCURRENCY = 5;
-  for (let i = 0; i < qualifying.length; i += CONCURRENCY) {
+  for (let i = 0; !deps.withMeta && i < qualifying.length; i += CONCURRENCY) {
     await Promise.all(qualifying.slice(i, i + CONCURRENCY).map(async (d) => {
       try {
         const { data } = await axios.get(
@@ -659,6 +663,7 @@ async function collectDrafts(deps, { from, to }, rows, plans = NO_PLANS, savings
         storeState, shipState,
       });
       rows.push({
+        ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: d.created_at, phone: draftPhone(d), legs: draftLegs.inst, refunds: draftLegs.refunds } } : {}),
         stage,
         sale_kind:   saleKind,
         payment_type: isSavings ? `savings plan · ${paymentType}` : plan ? `buy plan · ${paymentType}` : paymentType,
@@ -746,7 +751,9 @@ const SALES_COLS = [
   //
   // Draft-side figures are WHOLE RUPEES — the tag writer rounds — while order-side figures are 2dp.
   // A draft row and the order it becomes can therefore differ by under a rupee.
-  'amount_paid', 'amount_refunded', 'net_collected', 'amount_pending', 'net_to_collect',
+  // refund_settled is what the gateway took back out of a payout for this document; refund_check says
+  // whether that agrees with what was recorded. Filled by the route, from the recon tables.
+  'amount_paid', 'amount_refunded', 'refund_settled', 'refund_check', 'net_collected', 'amount_pending', 'net_to_collect',
   'payment_mode', 'installments',
   // ── Buy plan standing (from buy_plans; same wording as the tracker sheet) ──
   // plan_paid is the plan's own sum of the same legs, so it matches amount_paid; plan_balance is
@@ -763,7 +770,7 @@ async function buildSalesReport(deps, { from, to, state, paymentStatus } = {}) {
   // An order converted from a plan's draft accounts for that plan, whatever its date.
   for (const o of Object.values(draftByOrderId)) { const p = planFor(plans, o.id, o.name); if (p) plans.reported.add(p.id); }
   await collectDrafts(deps, { from, to }, rows, plans, await loadSavingsPlans(deps));
-  collectClosedPlans({ from, to }, rows, plans);
+  collectClosedPlans({ from, to }, rows, plans, deps);
   let out = rows;
   if (state)         out = out.filter(r => r.place_of_supply === normState(state));
   if (paymentStatus) out = out.filter(r => r.stage === String(paymentStatus).toLowerCase());
@@ -871,7 +878,4 @@ module.exports = {
   optionColumns,
   optionValuesFromVariantTitle,
   supplierState,
-  // re-exported so the reporting module is the single entry point for every report
-  runRecon,
-  reconToCSV,
 };
