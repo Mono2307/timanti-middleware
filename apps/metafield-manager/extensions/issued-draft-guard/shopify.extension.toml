@@ -6,9 +6,11 @@ handle = "issued-draft-guard"
 uid = "26df13f1-499a-39a2-e439-fce682d5f92b2bab0557"
 type = "ui_extension"
 
-# Admin block on a DRAFT order: a red "do not convert" banner on any draft marked DC issued or sale
+# Admin block on a DRAFT order ("Draft checks"). (1) A red "do not convert" banner on any draft marked DC issued or sale
 # issued (or whose DC / sale was cancelled). Shopify Basic cannot refuse the conversion, so this is the
 # warning; the undo is src/modules/challan/conversion_guard.js (cancels the order within seconds).
+# (2) Old gold on a retail sale: before conversion, what is coming; after, whether its old-gold invoice
+# is raised (More actions -> Old gold invoice). The store also gets one email: src/modules/old-gold/prompt.js.
 [[extensions.targeting]]
 module = "./src/IssuedDraftGuard.jsx"
 target = "admin.draft-order-details.block.render"

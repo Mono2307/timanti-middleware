@@ -3755,6 +3755,11 @@ app.post('/api/shopify-draft-updated', async (req, res) => {
           // the register row off the draft name. Isolated — never breaks the conversion.
           await handleAdvanceConversion(draft, orderId, orderName, token)
             .catch(e => console.error(`[cad-advance] conversion handler for ${orderName || orderId}:`, e.message));
+          // Old gold on the sale: email the store, once, to raise its old-gold invoice by hand
+          // (More actions → Old gold invoice). Never raised automatically. Fire-and-forget.
+          require('./src/modules/old-gold/prompt').onDraftConverted(draft, orderId, orderName, {
+            sendEmail, storeEmail: require('./src/integrations/email').STORE_EMAIL, log,
+          }).catch(() => {});
           // Refunds recorded on the draft were filed under the DRAFT name — the only identifier that
           // existed when the transfer was made. Rekey them onto the order, same as a CAD advance, or
           // they stay invisible to the order-keyed adjustment report. Isolated: never breaks a
