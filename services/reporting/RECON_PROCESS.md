@@ -14,6 +14,7 @@ Rewritten 2026-12-23. Code: `src/modules/reporting/recon*.js`, sheet script: `se
 | `MPR` | Pine Labs | 1st to last day of the month |
 | `transaction-report` | GoKwik | 1st to last day of the month |
 | `settlement_v2-report` | GoKwik | 1st to last day of the month |
+| Bank statement, Excel or CSV, with `bank` or `statement` in its name | Your bank | Optional. Any period; one file can cover many months |
 
 No Shopify file is needed. Orders, drafts, instalments and recorded refunds are read live, from the same
 code as the Sales tab. Old `Accounts` and `draft-orders-report` files in the folder are ignored.
@@ -33,7 +34,26 @@ when it is complete.
 | Refunds | Every refund, what was recorded next to what the gateway took back |
 | Payouts | Per bank credit: payments less fees less refunds, against what was paid |
 
-GoKwik's report has no payout total, so those lines read "Check against bank".
+| Bank | Every gateway credit on the statement, with its batch, payments and orders |
+| Fees | Charged rate against agreed rate, by gateway and kind of payment |
+
+GoKwik's report has no payout total, so without a statement those lines read "Check against bank".
+
+## Bank statement
+
+It needs a date, particulars and an amount (either Amount with Debit/Credit, or a credit column). Not PDF.
+A credit is matched to a batch by the UTR in its particulars (GoKwik, paid by Easebuzz), else by exact amount
+within days of the payout (Pine, which shows only "AURACARAT PRIVATE LIMITED"). If two batches could be it,
+nothing is matched. Other lines are not kept.
+
+Recon Checks then reports a payout missing from days the statement covers, and a gateway credit with no batch.
+The days covered run from the first to the last line in the file, so do not delete lines at either end.
+
+## Fees
+
+Agreed rates are in `src/modules/reporting/recon_fees.js`, before 18% GST. "Rate to confirm" marks a rate not
+yet confirmed with the gateway: as of 24 Dec 2026, Pine credit card 2.05% (rate table: 1.95%), Diners 2.95%, and
+0.002% on UPI from 5 Nov 2026. EMI has no agreed rate.
 
 ## Correcting a link
 

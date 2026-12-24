@@ -5,6 +5,8 @@ const path = require('path');
 const { parse: csvParse } = require('csv-parse/sync');
 const XLSX = require('xlsx');
 const { matchAll, paidBy, offGateway, r2 } = require('./recon_match');
+const { loadBank, matchBank, covered } = require('./recon_bank');
+const { checkFee, feeSummary } = require('./recon_fees');
 const { piecesText } = require('./order_refunds');
 
 // ── Date helpers ───────────────────────────────────────────────────────────────
@@ -190,6 +192,9 @@ function loadMPR(src) {
         instrument: String(r[col('Instrument Type')] || '').trim(),
         cardLast4:  pan ? pan.slice(-4) : '',
         vpa:        String(r[col('Payer VPA')] || '').trim(),
+        network:    String(r[col('Card network')] || '').trim(),
+        category:   String(r[col('Card Category')] || '').trim(),
+        region:     String(r[col('Foreign/ Domestic')] || '').trim(),
       };
     }
   }
@@ -251,6 +256,8 @@ function loadGKSettlement(src) {
         netPaid:         parseFloat(r['Credit'] || '0'),
         utr:             (r['Settlement UTR'] || '').trim(),
         settlDate:       parseGKDate(r['Settlement Date'] || ''),
+        instrument:      (r['Payment Method'] || r['Payment Mode'] || '').trim(),
+        network:         (r['Card Network'] || '').trim(),
       };
     }
   }
@@ -328,15 +335,16 @@ function loadGKRefunds(src) {
 }
 
 // Everything the uploaded files say, keyed so it can be stored and merged: { kind: { key: record } }.
-const KINDS = ['pine_try', 'pine_txn', 'pine_settle', 'pine_refund', 'pine_payout', 'gk_txn', 'gk_settle', 'gk_refund'];
+const KINDS = ['pine_try', 'pine_txn', 'pine_settle', 'pine_refund', 'pine_payout', 'gk_txn', 'gk_settle', 'gk_refund', 'bank_credit', 'bank_span'];
 
 function parseFiles(src) {
   const by = (rows, k) => Object.fromEntries(rows.map(r => [r[k], r]));
-  const extras = loadPineSettlementExtras(src);
+  const extras = loadPineSettlementExtras(src), gkSettle = loadGKSettlement(src);
   return {
+    ...loadBank(src, Object.values(gkSettle).map(m => m.utr).concat(Object.keys(extras.payouts)).filter(u => u.length >= 8)),
     pine_try: loadPineAttempts(src), pine_txn: by(loadPineTxns(src), 'txnId'), pine_settle: loadMPR(src),
     pine_refund: extras.refunds, pine_payout: extras.payouts,
-    gk_txn: by(loadGKTxns(src), 'paymentId'), gk_settle: loadGKSettlement(src), gk_refund: loadGKRefunds(src),
+    gk_txn: by(loadGKTxns(src), 'paymentId'), gk_settle: gkSettle, gk_refund: loadGKRefunds(src),
   };
 }
 
@@ -363,7 +371,8 @@ function mergeData(stored, fresh) {
 function buildTransactions(data) {
   const txns = [];
   const terminalReversals = [];
-  const settle = (t, m) => ({ ...t, fee: m ? m.fee : 0, netPaid: m ? m.netPaid : 0, settlDate: m ? m.settlDate : null, utr: m ? m.utr : '' });
+  const settle = (t, m) => ({ ...t, fee: m ? m.fee : 0, netPaid: m ? m.netPaid : 0, settlDate: m ? m.settlDate : null, utr: m ? m.utr : '',
+    feeCheck: m && m.utr ? checkFee({ source: t.source, amount: t.amount, fee: m.fee, date: t.date || m.txnDate, instrument: m.instrument, network: m.network || '', category: m.category || '', region: m.region || '' }) : null });
   for (const [id, t] of Object.entries(data.pine_txn)) {
     if (t.reversal) { terminalReversals.push(t); continue; }
     txns.push({ ...settle(t, data.pine_settle[id]), id, ref: t.billInvoice || '', isTest: /\btest card\b/i.test(t.name || '') });
@@ -373,8 +382,7 @@ function buildTransactions(data) {
     if (data.pine_txn[id]) continue;
     const amount = m.gross || r2(m.netPaid + m.fee);
     if (isTest(amount)) continue;
-    txns.push({ source: 'Pine Labs', id, txnId: id, date: m.txnDate, settlDate: m.settlDate, amount, fee: m.fee, netPaid: m.netPaid,
-      utr: m.utr, paymentMode: (m.instrument || 'CARD').toUpperCase(), name: '', vpa: m.vpa || '', cardLast4: m.cardLast4 || '', ref: '' });
+    txns.push({ ...settle({ source: 'Pine Labs', amount, date: m.txnDate }, m), id, txnId: id, paymentMode: (m.instrument || 'CARD').toUpperCase(), name: '', vpa: m.vpa || '', cardLast4: m.cardLast4 || '', ref: '' });
   }
   for (const [id, t] of Object.entries(data.gk_txn)) {
     const m = data.gk_settle[id];
@@ -477,7 +485,8 @@ function paymentRow(t, link, suggestion) {
   return {
     Source: t.source, TxnType: 'PAYMENT', TxnDate: fmtDate(t.date), SettlementDate: fmtDate(t.settlDate), TxnID: t.id,
     PaymentMode: t.paymentMode || '', Cardholder: t.name && t.name !== 'null' ? t.name : (t.vpa || ''), CardLast4: t.cardLast4 || '',
-    GrossAmount: f2(t.amount), Fee: f2(t.fee), NetPaid: t.utr ? f2(t.netPaid) : '', SettlementUTR: t.utr || '',
+    GrossAmount: f2(t.amount), Fee: f2(t.fee), NetPaid: t.utr ? f2(t.netPaid) : '', SettlementUTR: t.utr || '', BankDate: '',
+    FeeRate: t.feeCheck && !t.isTest ? t.feeCheck.charged : '', AgreedRate: t.feeCheck && !t.isTest ? t.feeCheck.agreed : '', FeeCheck: t.feeCheck && !t.isTest ? t.feeCheck.status : '',
     OrderRef: ref, Review: review, Confidence: ref === 'TEST' ? '' : confidence(link), PaidBy: known ? paidBy(t, doc) : '', Suggestion: ref === 'UNLINKED' && !link ? suggestion || '' : '',
     Customer: known ? doc.customer : '', OrderTotal: known ? f2(doc.total) : '', NetToCollect: known ? f2(doc.net) : '',
     TaxableValue: known ? f2(doc.taxable) : '', IGST: known ? f2(doc.igst) : '', SGST: known ? f2(doc.sgst) : '', CGST: known ? f2(doc.cgst) : '',
@@ -519,7 +528,7 @@ function refundRows(refundLinks, { lastSettled, ignored, instruments }) {
 }
 
 // One line per bank credit: what the payments and refunds say it should be, and what was paid.
-function payoutRows(data, refunds) {
+function payoutRows(data, refunds, rows = []) {
   const payouts = data.pine_payout;
   const by = {};
   const at = (utr, source) => by[utr] || (by[utr] = { source, utr, date: null, n: 0, gross: 0, fee: 0, net: 0, refund: 0 });
@@ -531,20 +540,37 @@ function payoutRows(data, refunds) {
   }
   for (const pay of Object.values(payouts)) at(pay.utr, pay.source);
   for (const g of refunds) if (g.utr) { const p = at(g.utr, g.source); p.refund += g.amount; p.date = p.date || g.date; }
+  const orders = {};
+  for (const r of rows) if (r.SettlementUTR && r.OrderRef && r.Role !== 'test') (orders[r.SettlementUTR] = orders[r.SettlementUTR] || new Set()).add(r.OrderRef);
+  const due = (p) => { const pay = payouts[p.utr]; return pay ? pay.paid : r2(p.net - p.refund); };
+  const list = Object.values(by), credits = Object.values(data.bank_credit || {}), spans = Object.values(data.bank_span || {});
+  const bank = matchBank(list.map(p => ({ utr: p.utr, source: p.source, date: (payouts[p.utr] && payouts[p.utr].date) || p.date, amount: due(p) })), credits);
+  const named = (utr) => [...(orders[utr] || [])].join(', ');
   // Rs1 terminal tests settle on their own line; nobody needs to reconcile those.
-  return Object.values(by).filter(p => p.gross >= 50 || p.refund || (payouts[p.utr] && payouts[p.utr].paid >= 50)).map(p => {
-    const pay = payouts[p.utr];
+  const out = list.filter(p => p.gross >= 50 || p.refund || (payouts[p.utr] && payouts[p.utr].paid >= 50)).map(p => {
+    const pay = payouts[p.utr], hit = bank.found.get(p.utr), when = (pay && pay.date) || p.date;
     const other = pay ? pay.other : 0;
     const expected = r2(p.net - p.refund - other);
-    const diff = pay ? r2(pay.paid - expected) : null;
+    const paid = hit ? hit.credit.amount : pay ? pay.paid : null;
+    const diff = paid == null ? null : r2(paid - expected);
     return {
       SettlementUTR: p.utr, Source: p.source, PayoutDate: fmtDate((pay && pay.date) || p.date), Payments: p.n,
       Gross: f2(p.gross), Fees: f2(p.fee), Refunds: f2(p.refund), OtherDeductions: f2(other), ExpectedPayout: f2(expected),
-      PaidToBank: pay ? f2(pay.paid) : '', Difference: diff == null ? '' : f2(diff),
-      // GoKwik's report has no payout total, so its line is the figure to look for in the bank.
+      PaidToBank: paid == null ? '' : f2(paid), Difference: diff == null ? '' : f2(diff),
+      // GoKwik's report has no payout total, so without a statement its line is the figure to look for in the bank.
       Status: diff == null ? 'Check against bank' : Math.abs(diff) <= 1 ? 'OK' : 'DIFFERENCE',
+      BankStatus: hit ? 'In the bank' : covered(spans, when) ? 'NOT IN THE BANK' : 'No statement for this date',
+      BankDate: hit ? fmtDate(hit.credit.date) : '', FoundBy: hit ? hit.by : '', Orders: named(p.utr),
     };
   }).sort((a, b) => b.PayoutDate.localeCompare(a.PayoutDate));
+  const utrOf = new Map([...bank.found].map(([utr, h]) => [h.credit, utr]));
+  const bankRows = credits.filter(c => c.amount >= 50).map(c => ({
+    BankDate: fmtDate(c.date), Credit: f2(c.amount), Source: c.source, Status: utrOf.has(c) ? 'Matched' : 'NO BATCH FOUND',
+    SettlementUTR: utrOf.get(c) || '', FoundBy: utrOf.has(c) ? bank.found.get(utrOf.get(c)).by : '',
+    Payments: utrOf.has(c) ? by[utrOf.get(c)].n : '', Orders: utrOf.has(c) ? named(utrOf.get(c)) : '', Particulars: c.particulars,
+  })).sort((a, b) => b.BankDate.localeCompare(a.BankDate));
+  const bankDates = Object.fromEntries([...bank.found].map(([utr, h]) => [utr, fmtDate(h.credit.date)]));
+  return { payouts: out, bankRows, bankDates };
 }
 
 const monthOf = (d) => (d ? fmtDate(d).slice(0, 7) : '');
@@ -586,7 +612,6 @@ function reconcile({ data, docs, ignored = new Set(), overrides = {}, instrument
   const lastSettled = {};
   for (const t of txns) if (t.settlDate && !(lastSettled[t.source] > t.settlDate)) lastSettled[t.source] = t.settlDate;
   const refundList = refundRows(res.refundLinks, { lastSettled, ignored, instruments });
-  const payouts = payoutRows(data, refunds);
 
   // The refund sits in the ledger as a negative line, so the column adds up to what reached the bank.
   const refundLines = res.refundLinks.filter(x => x.gateway).map(({ gateway: g, parent, doc, recorded }) => ({
@@ -600,6 +625,10 @@ function reconcile({ data, docs, ignored = new Set(), overrides = {}, instrument
   }));
 
   const rows = [...payments, ...refundLines].sort((a, b) => b.TxnDate.localeCompare(a.TxnDate) || (a.Role === 'refund') - (b.Role === 'refund'));
+  const { payouts, bankRows, bankDates } = payoutRows(data, refunds, rows);
+  for (const r of rows) if (bankDates[r.SettlementUTR]) r.BankDate = bankDates[r.SettlementUTR];
+  const real = txns.filter(t => t.feeCheck && !t.isTest);
+  const fees = feeSummary(real.map(t => ({ source: t.source, amount: t.amount, fee: t.fee, check: t.feeCheck })));
   const checks = [
     ...payments.filter(r => r.Review === 'TO DO' || r.Review === 'CHECK').map(r => ({
       Check: r.Review === 'TO DO' ? 'Payment not linked' : 'Confirm this link', Ref: r.OrderRef, Customer: r.Customer || r.Cardholder,
@@ -608,10 +637,17 @@ function reconcile({ data, docs, ignored = new Set(), overrides = {}, instrument
       Check: `Refund: ${r.Status.toLowerCase()}`, Ref: r.OrderRef, Customer: r.Customer, Date: r.GatewayDate || r.RecordedOn, Amount: r.Amount, Detail: r.Notes || r.RefundID })),
     ...payouts.filter(p => p.Status === 'DIFFERENCE').map(p => ({
       Check: 'Payout does not add up', Ref: p.SettlementUTR, Customer: p.Source, Date: p.PayoutDate, Amount: p.Difference, Detail: `Expected ${p.ExpectedPayout}, paid ${p.PaidToBank}` })),
+    ...payouts.filter(p => p.BankStatus === 'NOT IN THE BANK').map(p => ({
+      Check: 'Payout not in the bank statement', Ref: p.SettlementUTR, Customer: p.Source, Date: p.PayoutDate, Amount: p.PaidToBank || p.ExpectedPayout, Detail: `Orders: ${p.Orders || 'none linked'}` })),
+    ...bankRows.filter(b => b.Status !== 'Matched').map(b => ({
+      Check: 'Bank credit with no payout', Ref: '', Customer: b.Source, Date: b.BankDate, Amount: b.Credit, Detail: b.Particulars })),
+    ...real.filter(t => t.feeCheck.problem).map(t => ({
+      Check: t.feeCheck.over == null ? 'Fee: no agreed rate' : 'Fee above the agreed rate', Ref: t.id, Customer: t.source, Date: fmtDate(t.date), Amount: f2(t.feeCheck.over == null ? t.fee : t.feeCheck.over),
+      Detail: `${t.feeCheck.line} on ${f2(t.amount)}: charged ${t.feeCheck.charged}, ${t.feeCheck.over == null ? 'no agreed rate' : `agreed ${t.feeCheck.agreed}`} (before GST)` })),
     ...missingPayments(res.openSlots, txns),
     ...missingFiles(fileNames),
   ];
-  return { rows, refunds: refundList, payouts, checks };
+  return { rows, refunds: refundList, payouts, bank: bankRows, fees, checks };
 }
 
 // Refund standing per document, for the Sales and Adjustments reports.

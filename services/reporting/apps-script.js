@@ -9,7 +9,7 @@
  *   Sales          GET /api/sales-report      — stitched line-item sales (drafts + orders), GST columns
  *   Adjustments    GET /api/adjustment-report — per-order sales/adjustment breakdown, GST columns
  *   Payment Recon  POST /api/recon            — Pine/GoKwik payments ↔ recorded instalments. Also fills
- *                                               Recon Checks, Refunds and Payouts. See RECON_PROCESS.md.
+ *                                               Recon Checks, Refunds, Payouts, Bank and Fees. See RECON_PROCESS.md.
  *   Credit Ledger  GET /api/recon-ledger      — voucher/exchange-note/advance/refund lifecycle
  *                                               (summary/outstanding/tieout/detail). Put `refund` in
  *                                               the Type filter to see refunds alone; that view has no
@@ -160,11 +160,11 @@ function fmtDate_(v) {
 }
 
 // ── Payment recon ────────────────────────────────────────────────────────────
-// Reads the folder, sends the files, writes four tabs. The accountant corrects a link by typing in the
+// Reads the folder, sends the files, writes six tabs. A bank statement is any file with "bank" in its name. The accountant corrects a link by typing in the
 // OrderRef column: "#1078", "#1067 + #1070", UNLINKED, or AUTO to hand it back. Typing OK in Review
 // confirms a link. Both are picked up on the next run and kept from then on.
 
-var RECON_FILE = /(all transactions|mpr|transaction-report|settlement_v2).*\.(csv|xlsx)$/i;
+var RECON_FILE = /(all transactions|mpr|transaction-report|settlement_v2|bank|statement).*\.(csv|xlsx?)$/i;
 
 // The parent folder's own files plus one level of month folders. Pine downloads as a .zip: opened here.
 function readReconFiles_(folderId) {
@@ -212,7 +212,7 @@ function writeTable_(sh, startRow, rows) {
   if (!rows.length) { sh.getRange(startRow, 1).setValue('Nothing to show.'); return; }
   const cols = Object.keys(rows[0]);
   const text = /ID$|UTR$|^Ref$|OrderRef|SystemRef|Date|CardLast4|RecordedOn/;
-  const numeric = /^(GrossAmount|Fee|NetPaid|OrderTotal|NetToCollect|TaxableValue|IGST|SGST|CGST|Amount|OriginalAmount|Gross|Fees|Refunds|OtherDeductions|ExpectedPayout|PaidToBank|Difference)$/;
+  const numeric = /^(GrossAmount|Fee|NetPaid|OrderTotal|NetToCollect|TaxableValue|IGST|SGST|CGST|Amount|OriginalAmount|Gross|Fees|Refunds|OtherDeductions|ExpectedPayout|PaidToBank|Difference|Credit|Charged|Agreed|Overcharged)$/;
   // IDs as text: Sheets would turn a long payment number into 7.38967E+09.
   cols.forEach(function (c, i) { if (text.test(c)) sh.getRange(startRow + 1, i + 1, rows.length, 1).setNumberFormat('@'); });
   const body = rows.map(function (r) { return cols.map(function (c) {
@@ -265,7 +265,8 @@ function runRecon_(interactive) {
       layOut();
     }
     writeTable_(sh, cfg.filters.length + 2, body.rows);
-    [['Recon Checks', body.checks], ['Refunds', body.refunds], ['Payouts', body.payouts]].forEach(function (t) {
+    [['Recon Checks', body.checks], ['Refunds', body.refunds], ['Payouts', body.payouts], ['Bank', body.bank], ['Fees', body.fees]].forEach(function (t) {
+      if (!t[1]) return;
       writeTable_(ss.getSheetByName(t[0]) || ss.insertSheet(t[0]), 1, t[1]);
     });
     const todo = body.rows.filter(function (r) { return r.Review === 'TO DO'; }).length;

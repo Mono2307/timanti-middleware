@@ -262,7 +262,7 @@ function sheetWorld({ grid, answer }) {
     return s;
   };
   mk('Payment Recon', grid);
-  const files = [{ n: 'MPR.xlsx' }, { n: 'Sales.csv' }];
+  const files = [{ n: 'MPR.xlsx' }, { n: 'Sales.csv' }, { n: 'Bank March.xlsx' }];
   const it = (a) => { let i = 0; return { hasNext: () => i < a.length, next: () => a[i++] }; };
   const blob = (nm) => ({ setName: () => blob(nm), getName: () => nm, getBytes: () => [1] });
   const folder = (nm, fs2, subs) => ({ getName: () => nm, getFiles: () => it(fs2.map(f => ({ getName: () => f.n, getBlob: () => blob(f.n) }))), getFolders: () => it(subs) });
@@ -275,13 +275,13 @@ function sheetWorld({ grid, answer }) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../services/reporting/apps-script.js'), 'utf8'), ctx);
   return { run: () => ctx.runRecon_(true), sheets, sent };
 }
-const answer = { body: { rows: full().rows, refunds: full().refunds, payouts: full().payouts, checks: full().checks, saved: true } };
-t('sends only gateway files, with their month folder and the secret, and fills four tabs', () => {
+const answer = { body: { rows: full().rows, refunds: full().refunds, payouts: full().payouts, bank: full().bank, fees: full().fees, checks: full().checks, saved: true } };
+t('sends only gateway and bank files, with their month folder and the secret, and fills six tabs', () => {
   const w = sheetWorld({ grid: [['Drive folder ID', 'F']], answer });
   w.run();
-  assert.deepStrictEqual(w.sent[0].files.map(f => f.name), ['2030-03/MPR.xlsx']);
+  assert.deepStrictEqual(w.sent[0].files.map(f => f.name), ['2030-03/MPR.xlsx', '2030-03/Bank March.xlsx']);
   assert.strictEqual(w.sent[0].headers['x-sheet-secret'], 'k');
-  assert.deepStrictEqual(Object.keys(w.sheets), ['Payment Recon', 'Recon Checks', 'Refunds', 'Payouts']);
+  assert.deepStrictEqual(Object.keys(w.sheets), ['Payment Recon', 'Recon Checks', 'Refunds', 'Payouts', 'Bank', 'Fees']);
   assert.strictEqual(w.sheets['Payment Recon'].g[4][0], 'Source');
 });
 t('a changed OrderRef, a cleared one and an OK are sent on the next run; untouched rows are not', () => {
