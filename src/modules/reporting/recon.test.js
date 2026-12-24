@@ -57,16 +57,55 @@ t('cash instalments are never expected from a gateway', () => {
   assert.strictEqual(run([p], [doc('#1', [[20000, 'cash']])]).ref(p), 'UNLINKED');
 });
 
+t('no proof: the only possible home is linked, but for a person to confirm', () => {
+  const p = pay(55000, '2030-03-02', { paymentMode: 'CARD', name: 'SOMEONE ELSE' });
+  const r = run([p], [doc('#1', [[55000, 'card']])]);
+  assert.deepStrictEqual([r.ref(p), r.how(p), r.links.get(p.id).check], ['#1', 'ONLY_FIT', true]);
+});
+t('two payments wanting one instalment: neither gets it', () => {
+  const a = pay(5000, '2030-03-02'), b = pay(5000, '2030-03-02');
+  const r = run([a, b], [doc('#1', [[5000, 'upi', '2030-03-02']])]);
+  assert.deepStrictEqual([a, b].map(r.ref), ['UNLINKED', 'UNLINKED']);
+});
+t('the payer outranks the date, whatever else agrees', () => {
+  const p = pay(50000, '2030-03-02', { source: 'GoKwik', phone: '9000000001' });
+  const r = run([p], [doc('#1', [[50000, 'online_link', '2030-03-02']]), doc('#2', [[50000, 'online_link']], { phone: '9000000001', customer: 'Ravi Rao' })]);
+  assert.strictEqual(r.ref(p), '#2');
+});
+t("a UPI ID that is the customer's phone names the payer", () => {
+  const p = pay(40000, '2030-03-03', { vpa: '9000000001@ybl' });
+  const r = run([p], [doc('#1', [[40000, 'upi']]), doc('#2', [[40000, 'upi']], { phone: '+91 90000 00001', customer: 'Ravi Rao' })]);
+  assert.strictEqual(r.ref(p), '#2');
+});
+t('a bill refused at the terminal and then paid in parts belongs to one order', () => {
+  const at = D('2030-03-02').getTime() / 60000 + 1073;
+  const a = pay(60000, '2030-03-02', { at: at + 2 }), b = pay(2975, '2030-03-02', { at: at + 3 });
+  const docs = [doc('#1', [[60000, 'upi', '2030-03-02'], [2970, 'upi', '2030-03-02'], [5, 'cash', '2030-03-02']])];
+  const r = run([a, b], docs, { attempts: [{ id: 'X', amount: 62975, at }] });
+  assert.deepStrictEqual([r.ref(b), r.how(b)], ['#1', 'BILL']);
+  assert.ok(/62975 at 17:53/.test(r.links.get(a.id).notes));
+});
+t('a refused bill explains a mistyped instalment, as a suggestion', () => {
+  const at = D('2030-03-02').getTime() / 60000 + 1040;
+  const a = pay(50456, '2030-03-02', { at: at + 4 }), b = pay(25000, '2030-03-02', { at: at + 7, source: 'GoKwik' });
+  const r = run([a, b], [doc('#D1', [[75546, 'card', '2030-03-02']], { type: 'draft' })], { attempts: [{ id: 'X', amount: 75456, at }, { id: 'Y', amount: 75456, at: at + 1 }] });
+  assert.deepStrictEqual([a, b].map(r.ref), ['UNLINKED', 'UNLINKED']);
+  for (const x of [a, b]) assert.ok(/#D1.*two digits swapped from 75456/.test(r.suggestions.get(x.id)));
+});
+
 console.log('one-to-many and many-to-one');
 t('one payment recorded as two instalments', () => {
   const p = pay(2975, '2030-03-02');
-  const r = run([p], [doc('#1', [[2970, 'upi'], [5, 'cash']])]);
+  const r = run([p], [doc('#1', [[2970, 'upi', '2030-03-02'], [5, 'cash', '2030-03-02']])]);
   assert.deepStrictEqual([r.ref(p), r.how(p)], ['#1', 'INSTALMENTS']);
+  // No recorded date and nobody named: not enough.
+  assert.strictEqual(run([p], [doc('#1', [[2970, 'upi'], [5, 'cash']])]).ref(p), 'UNLINKED');
 });
 t('two payments recorded as one figure, one payer known', () => {
   const a = pay(20000, '2030-03-02', { source: 'GoKwik' }), b = pay(6862.77, '2030-03-05', { paymentMode: 'CARD', name: 'ASHA VERMA' });
   const r = run([a, b], [doc('#1', [[26862.77, 'online_link']])]);
   assert.deepStrictEqual([a, b].map(r.ref), ['#1', '#1']);
+  assert.ok(r.links.get(a.id).check);      // one part names nobody: a person confirms
 });
 t('two anonymous round payments never add up to an instalment', () => {
   const a = pay(5000, '2030-03-02'), b = pay(5000, '2030-03-04');

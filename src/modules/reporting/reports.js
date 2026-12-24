@@ -14,6 +14,7 @@
 
 const { readInstallments, installmentModes } = require('../payments/installments');
 const { readRefunds } = require('../payments/refunds');
+const { fetchShopifyRefunds, mergeRefunds, refundColumns, idOf } = require('./order_refunds');
 const S = require('../payments/buy-plan/schedule');
 const SR = require('../payments/savings-plan/rules');
 
@@ -42,7 +43,6 @@ const HSN_DEFAULT = '71131914'; // matches the invoice fallback when product.cus
 function lineMoney({ grossValue, discount, taxableProp, storeState, shipState }) {
   const gross   = r2(grossValue);
   const disc    = r2(discount);
-  const netIncl = r2(gross - disc);                 // tax-inclusive, post-discount
   // taxable = gross/1.03 − discount. The discount is ALREADY pre-tax rupees (it is applied to the
   // diamond/making component, which is itself a pre-tax value), so it must be subtracted AFTER the
   // gross is converted, never divided along with it.
@@ -56,6 +56,9 @@ function lineMoney({ grossValue, discount, taxableProp, storeState, shipState })
   // value floors at zero rather than inventing negative tax.
   const taxable = taxableProp != null ? r2(taxableProp) : r2(Math.max(0, gross / 1.03 - disc));
   const gst     = gstSplit(taxable, storeState, shipState);
+  // The invoice total: taxable value plus its tax. NOT gross − discount: the discount is pre-tax, so
+  // that overstated the net by 3% of the discount (#1079 read 70,071.19 against an invoice of 69,894.49).
+  const netIncl = r2(taxable + gst.igst + gst.sgst + gst.cgst);
   return {
     gross_sales: gross, discount: disc, net_sales: netIncl, taxable_value: taxable,
     igst: gst.igst, sgst: gst.sgst, cgst: gst.cgst,
@@ -348,6 +351,7 @@ async function buildOrderToDraftMap(deps) {
 // ── Sales report — orders side (GraphQL) ─────────────────────────────────────
 
 async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plans = NO_PLANS) {
+  const shopifyRefunds = (await fetchShopifyRefunds(deps)) || {};
   const today = todayIst();
   const { axios, storeUrl, token } = deps;
   const search = `created_at:>=${from} created_at:<=${to}`;
@@ -361,7 +365,7 @@ async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plan
         totalPriceSet{ shopMoney{ amount } }
         metafields(namespace:"custom", first:250){ edges{ node{ key value } } }
         lineItems(first:50){ edges{ node{
-          title variantTitle quantity sku
+          id title variantTitle quantity sku
           originalTotalSet{ shopMoney{ amount } }
           discountedTotalSet{ shopMoney{ amount } }
           product{ productType hsn: metafield(namespace:"custom", key:"hsn_code"){ value } }
@@ -422,6 +426,8 @@ async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plan
       const planCols = planColumns(plan, legs.filter(l => l.type !== 'cad_advance'), today);
 
       const lines = n.lineItems.edges.map(le => le.node);
+      const refundList = mergeRefunds({ legs: refundLegs, mf, shopify: shopifyRefunds[n.name],
+        lines: lines.map(l => ({ id: idOf(l.id), title: l.title || '', price: num(l.originalTotalSet?.shopMoney?.amount) })) });
       lines.forEach((li, idx) => {
         const attrs = li.customAttributes || [];
         const gv = lineProp(attrs, 'Gross Value');
@@ -432,7 +438,7 @@ async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plan
           storeState, shipState,
         });
         rows.push({
-          ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: n.createdAt, draftCreatedAt: origin.createdAt || '', phone: origin.phone || '', legs, refunds: refundLegs } } : {}),
+          ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: n.createdAt, draftCreatedAt: origin.createdAt || '', draftId: origin.id || '', phone: origin.phone || '', legs, refunds: refundList } } : {}),
           stage,
           // order · buy plan (a plan's draft converted). An order is never a savings plan.
           sale_kind:     plan ? 'buy plan' : 'order',
@@ -460,6 +466,7 @@ async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plan
           // Every leg, spread rightward — what was taken, when, and by what tender. Blanked off the
           // first line like every other document-level figure.
           ...(idx === 0 ? legCols : BLANK_LEG_COLUMNS),
+          ...refundColumns(refundList, { id: idOf(li.id) }, idx === 0),
           // order-level money on the FIRST line only, so summing a column never double-counts a doc
           amount_paid:     idx === 0 ? r2(paid) : '',
           amount_refunded: idx === 0 ? r2(refunded) : '',
@@ -653,6 +660,7 @@ async function collectDrafts(deps, { from, to }, rows, plans = NO_PLANS, savings
     const productItems = (d.line_items || []).filter(
       item => !((item.title || '').toLowerCase().includes('discount') && parseFloat(item.price) < 0)
     );
+    const refundList = mergeRefunds({ legs: draftLegs.refunds, lines: productItems.map(i => ({ id: String(i.id || ''), title: i.title || '', price: num(i.price) })) });
     productItems.forEach((item, idx) => {
       const attrs = item.properties || [];
       const gv = lineProp(attrs, 'Gross Value');
@@ -663,7 +671,7 @@ async function collectDrafts(deps, { from, to }, rows, plans = NO_PLANS, savings
         storeState, shipState,
       });
       rows.push({
-        ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: d.created_at, phone: draftPhone(d), legs: draftLegs.inst, refunds: draftLegs.refunds } } : {}),
+        ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: d.created_at, draftId: String(d.id), phone: draftPhone(d), legs: draftLegs.inst, refunds: refundList } } : {}),
         stage,
         sale_kind:   saleKind,
         payment_type: isSavings ? `savings plan · ${paymentType}` : plan ? `buy plan · ${paymentType}` : paymentType,
@@ -688,6 +696,7 @@ async function collectDrafts(deps, { from, to }, rows, plans = NO_PLANS, savings
         ...(isSavings ? NO_GST : money),
         custom_serial:   '',
         ...(idx === 0 ? legCols : BLANK_LEG_COLUMNS),
+        ...refundColumns(refundList, { id: String(item.id || '') }, idx === 0),
         amount_paid:     idx === 0 ? r2(paid)     : '',
         amount_refunded: idx === 0 ? r2(refunded) : '',
         net_collected:   idx === 0 ? netPaid      : '',
@@ -744,6 +753,10 @@ const SALES_COLS = [
   'i10_value', 'i10_mode',
   'r1_value', 'r1_mode', 'r1_ref',
   'r2_value', 'r2_mode', 'r2_ref',
+  // Which piece the refund was for (order_refunds.js). this_piece is on the piece's own line;
+  // the other two sit on the first line: money back with no piece recorded, and refunds made with
+  // Shopify's Refund button that are in none of our fields (so not in amount_refunded either).
+  'refund_this_piece', 'refund_piece_unknown', 'refund_only_in_shopify',
   // ── Totals, to the right of the legs they are computed from ──
   // amount_paid is GROSS collected (the sum of the i* legs) and amount_refunded what went back (the
   // sum of the r* legs); net_collected is the one to sum for a collections total. All three are

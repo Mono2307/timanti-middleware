@@ -35,9 +35,11 @@ t('an explicit Taxable Value line property still wins', () => {
   const m = lineMoney({ grossValue: 103000, discount: 10000, taxableProp: 88888, storeState: 'KA', shipState: 'KA' });
   assert.strictEqual(m.taxable_value, 88888);
 });
-t('net_sales stays tax-INCLUSIVE post-discount', () => {
+t('net_sales is the invoice total: taxable plus tax, with the pre-tax discount taken off before tax', () => {
   const m = lineMoney({ grossValue: 103000, discount: 10000, storeState: 'KA', shipState: 'KA' });
-  assert.strictEqual(m.net_sales, 93000);
+  assert.strictEqual(m.net_sales, 92700);
+  const o = lineMoney({ grossValue: 75961.19, discount: 5890, taxableProp: 67858.73, storeState: 'KA', shipState: 'KA' });
+  assert.strictEqual(o.net_sales, 69894.49);
 });
 
 console.log('legColumns — legs spread rightward');

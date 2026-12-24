@@ -26,11 +26,13 @@ stub('../../core/shopify', { getShopifyToken: async () => 'tok' });
 
 const axios = require('axios');
 const mf = (o) => ({ edges: Object.entries(o).map(([key, value]) => ({ node: { key, value: String(value) } })) });
-axios.post = async () => ({ data: { data: { orders: { pageInfo: { hasNextPage: false }, edges: [{ node: { id: 'gid://shopify/Order/11', name: '#1', createdAt: '2030-03-10T08:00:00Z',
+let shopifyRefund = 0;
+axios.post = async (_u, b) => (/refundLineItems/.test(b.query) ? { data: { data: { orders: { pageInfo: { hasNextPage: false }, edges: shopifyRefund ? [{ node: { name: '#1', refunds: [
+  { createdAt: '2030-03-14T00:00:00Z', totalRefundedSet: { shopMoney: { amount: String(shopifyRefund) } }, refundLineItems: { edges: [] } }] } }] : [] } } } } : { data: { data: { orders: { pageInfo: { hasNextPage: false }, edges: [{ node: { id: 'gid://shopify/Order/11', name: '#1', createdAt: '2030-03-10T08:00:00Z',
   customer: { displayName: 'Asha Verma' }, shippingAddress: { provinceCode: 'KA' }, totalPriceSet: { shopMoney: { amount: '150000' } }, subtotalPriceSet: { shopMoney: { amount: '150000' } },
   metafields: mf({ state_code: 'KA-HSR', amount_paid: 31000, amount_to_be_collected: 31000, installment_1_value: 31000, installment_1_mode: 'upi', installment_1_date: '2030-03-02',
     refund_1_value: 1000, refund_1_mode: 'card', refund_1_date: '2030-03-12', amount_refunded: 1000 }),
-  lineItems: { edges: [{ node: { title: 'Ring', quantity: 1, originalTotalSet: { shopMoney: { amount: '150000' } } } }] } } }] } } } });
+  lineItems: { edges: [{ node: { id: 'gid://shopify/LineItem/71', title: 'Ring', quantity: 1, originalTotalSet: { shopMoney: { amount: '150000' } } } }] } } }] } } } });
 axios.get = async (url) => ({ headers: {}, data: { draft_orders: /status=completed/.test(url) ? [{ id: 5, name: '#D5', order_id: 11, created_at: '2030-03-02T08:00:00Z', customer: { phone: '+919000000001' } }] : [] } });
 
 const pine = (amount, id) => Buffer.from(`Txn Status,Type,Amount,Transaction ID,Customer Payment Mode ID,Name,Payment Mode,Date,Bill Invoice\nsuccess,SALE,${amount},${id},,,UPI,02/03/2030 01:00:00 PM,\n`).toString('base64');
@@ -80,6 +82,16 @@ const pine = (amount, id) => Buffer.from(`Txn Status,Type,Amount,Transaction ID,
     const a = await get('/api/adjustment-report?from=2030-03-01&to=2030-03-31');
     assert.strictEqual(a.rows[0].refund_check, 'Recorded, settlement file not in yet');
     ok('Sales and Adjustments say how each refund stands, and carry no internals');
+
+    assert.strictEqual(s.rows[0].refund_this_piece, 1000);
+    assert.strictEqual(a.rows[0].refund_pieces, 'Ring ₹1000');
+    shopifyRefund = 700;
+    const s2 = await get('/api/sales-report?from=2030-03-01&to=2030-03-31');
+    const a2 = await get('/api/adjustment-report?from=2030-03-01&to=2030-03-31');
+    r = await post({ files: [] }, 'sheet-key');
+    assert.deepStrictEqual([s2.rows[0].refund_only_in_shopify, a2.rows[0].refund_only_in_shopify, s2.rows[0].refund_this_piece], [700, '700.00', 1700]);
+    assert.ok(r.body.checks.some(c => /only in shopify/.test(c.Check) && c.Ref === '#1' && c.Amount === '700.00'));
+    ok('a refund made with Shopify\'s own button is on all three reports, against its piece');
 
     tablesExist = false;
     r = await post({ files }, 'sheet-key');

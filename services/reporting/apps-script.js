@@ -60,6 +60,8 @@ const REPORTS = {
            'i6_value','i6_mode',
            'r1_value','r1_mode','r1_ref',
            'r2_value','r2_mode','r2_ref',
+           // Which piece a refund was for, and refunds only Shopify knows about.
+           'refund_this_piece','refund_piece_unknown','refund_only_in_shopify',
            // Totals, to the right of the legs they are computed from. amount_paid is GROSS collected
            // and amount_refunded what went back; net_collected is the figure to sum for a collections
            // total. All three ride along so a refund can be reconciled against the legs.
@@ -81,7 +83,7 @@ const REPORTS = {
            // own column so the existing totals keep meaning exactly what they meant before.
            // document_state is only populated on refund rows whose draft never became an order.
            'exchange_note_value','old_gold_value','advance','amount_to_be_collected','amount_paid','total_price',
-           'refund_value','refund_settled','refund_check','document_state','instruments_issued','instruments_redeemed'],
+           'refund_value','refund_only_in_shopify','refund_pieces','refund_settled','refund_check','document_state','instruments_issued','instruments_redeemed'],
   },
   recon: {
     tab: 'Payment Recon', endpoint: '/api/recon', extraQp: 'format=json',

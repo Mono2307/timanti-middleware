@@ -43,21 +43,33 @@ CHECK, type `OK` in **Review**. The next run picks it up and keeps it. Do not ed
 
 ## How a payment is matched
 
-To an **instalment recorded on the order**, and each instalment can be used once. Strongest first:
+To an **instalment recorded on the order**, and each instalment is used once. No points and no guessing:
+the amount must agree within ₹1, and then one of these must **prove** it. The `Proof` column says which, and
+`Notes` says why in words.
 
-| Method | Meaning |
+| Proof | Means |
 |---|---|
-| MANUAL | Set by hand |
-| REFERENCE | The gateway named the order or draft |
-| INSTALMENT | Equals one recorded instalment |
-| INSTALMENTS | One payment recorded as several instalments of one order |
-| SPLIT | Several payments recorded as one figure |
-| MULTI_DOC | One payment covering two orders of the same customer |
-| BALANCE | Equals what is still owed, but Shopify says otherwise: correct Shopify |
+| Reference | The payment itself carries the draft or order number |
+| Payer | The payer's phone, UPI ID, card or name is the customer's |
+| Date | Paid within a day of the date recorded on the instalment, and the mode does not disagree |
+| Paise | Agrees to the paisa on a figure that has paise |
+| Bill | The terminal was tried for the whole bill, failed, and within 45 minutes payments adding up to it went through |
 
-Amount is required. Date, payment mode, payer name, payer phone (GoKwik) and a known UPI ID or card decide
-between candidates. If two orders fit about equally the payment stays UNLINKED with both suggested. A wrong
-link is worse than none: it looks finished, and takes the place of the right payment.
+Proofs are ranked Payer, Date, Paise, Mode. The better-proven order wins; **equal proof links nothing**.
+
+| Method | Meaning | Review |
+|---|---|---|
+| MANUAL | Typed by the accountant. Always wins | OK |
+| REFERENCE | The gateway named the order | OK |
+| INSTALMENT | One payment, one instalment, proven | OK (CHECK if the mode disagrees) |
+| BILL, INSTALMENTS, MULTI_DOC | Paid in parts; recorded in parts; one swipe for two orders of one customer | OK |
+| SPLIT | Several payments recorded as one figure | OK if every part is the customer's, else CHECK |
+| BALANCE | Equals what is still owed, but Shopify does not record it | CHECK: correct Shopify |
+| ONLY_FIT | The only place it can go, with no proof | CHECK |
+
+**The surest link is the reference.** Take payments from the draft (push to terminal, or its payment link): the
+payment then carries the draft number. An amount typed on the terminal, or a link made in the GoKwik dashboard,
+carries nothing, and matching has to rely on the proofs above. Always fill the instalment's date and mode.
 
 ## Refunds
 
@@ -73,7 +85,17 @@ Recon on the order it belongs to, and is compared with the refund recorded in Sh
 | Recorded, settlement file not in yet | Too recent for the files uploaded so far |
 | Paid back outside the gateway | Cash, bank transfer |
 
-Sales and Adjustments carry `refund_settled` and `refund_check` from the same source.
+Refunds on finished orders are read from three places, each counted once: the **Partial refund** action (says
+which piece), the refund fields, and Shopify's own Refund button. One made only with Shopify's button shows as
+"Only in Shopify: record it with Partial refund", because it has no mode, reference or date of ours.
+
+| Report | Columns |
+|---|---|
+| Sales | `refund_this_piece` on the piece's line; `refund_piece_unknown` and `refund_only_in_shopify` on the first line; `refund_settled`, `refund_check` |
+| Adjustments | `refund_pieces`, `refund_only_in_shopify`, `refund_settled`, `refund_check` |
+| Refunds tab | `Pieces`, `RecordedIn` |
+
+A refund with no piece recorded goes to the only piece on the order; with several pieces it stays unknown.
 
 ## Setup, once
 

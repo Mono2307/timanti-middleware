@@ -43,6 +43,8 @@ const creditInstruments = require('../adjustments/credit_instruments');
 const reports = require('./reports');
 const recon   = require('./recon');
 const { runRecon, refundStanding } = require('./recon_run');
+const { fetchShopifyRefunds, mergeRefunds, piecesText, idOf } = require('./order_refunds');
+const { readRefunds } = require('../payments/refunds');
 
 function register(app, ctx) {
 
@@ -285,6 +287,7 @@ app.get('/api/adjustment-report', async (req, res) => {
     const standing = await refundStanding({ supabase }).catch(() => null);
     const settled = (ref) => { const s = standing && standing[ref]; return { refund_settled: s ? s.settled.toFixed(2) : '', refund_check: s ? s.status.join(' / ') : '' }; };
     const refundByDoc = {};
+    const shopifyRefunds = (await fetchShopifyRefunds({ axios, storeUrl: process.env.SHOPIFY_STORE_URL, token })) || {};
     for (const r of await creditInstruments.fetchAll(supabase, {})) {
       const st = creditInstruments.effectiveStatus(r, nowMs);
       const stateLbl = st === 'open' ? 'outstanding' : st;
@@ -312,7 +315,7 @@ app.get('/api/adjustment-report', async (req, res) => {
 
     let cursor = null, page = 0;
     do {
-      const query = `query($q:String!,$after:String){ orders(first:50, query:$q, after:$after, sortKey:CREATED_AT){ pageInfo{hasNextPage endCursor} edges{ node{ name createdAt customer{displayName} shippingAddress{provinceCode} subtotalPriceSet{shopMoney{amount}} totalPriceSet{shopMoney{amount}} metafields(namespace:"custom", first:100){edges{node{key value}}} lineItems(first:50){edges{node{ quantity product{ hsn: metafield(namespace:"custom", key:"hsn_code"){value} } }}} } } } }`;
+      const query = `query($q:String!,$after:String){ orders(first:50, query:$q, after:$after, sortKey:CREATED_AT){ pageInfo{hasNextPage endCursor} edges{ node{ name createdAt customer{displayName} shippingAddress{provinceCode} subtotalPriceSet{shopMoney{amount}} totalPriceSet{shopMoney{amount}} metafields(namespace:"custom", first:100){edges{node{key value}}} lineItems(first:50){edges{node{ id title originalTotalSet{shopMoney{amount}} quantity product{ hsn: metafield(namespace:"custom", key:"hsn_code"){value} } }}} } } } }`;
       const { data } = await axios.post(
         `${process.env.SHOPIFY_STORE_URL}/admin/api/2024-01/graphql.json`,
         { query, variables: { q: search, after: cursor } },
@@ -335,6 +338,8 @@ app.get('/api/adjustment-report', async (req, res) => {
         const lines     = (n.lineItems?.edges || []).map(le => le.node);
         const totalQty  = lines.reduce((s, li) => s + (li.quantity || 0), 0);
         const hsnSet    = [...new Set(lines.map(li => (li.product?.hsn?.value) || '71131914'))];
+        const back = mergeRefunds({ legs: readRefunds(mf), mf, shopify: shopifyRefunds[n.name],
+          lines: lines.map(l => ({ id: idOf(l.id), title: l.title || '', price: num(l.originalTotalSet?.shopMoney?.amount) })) });
         rows.push({
           name: n.name, created_at: n.createdAt, customer: (n.customer && n.customer.displayName) || '',
           place_of_supply:        reports.supplierState(mf.state_code || ''),
@@ -368,6 +373,9 @@ app.get('/api/adjustment-report', async (req, res) => {
           // Money returned on this document. Its own column, NOT netted off amount_paid — that
           // figure stays gross collected so the two reconcile against the ledger.
           refund_value:           (refundByDoc[n.name] || 0).toFixed(2),
+          refund_pieces:          back.map(piecesText).join(' | '),
+          // Refunded with Shopify's own button: in none of our records, so not in refund_value.
+          refund_only_in_shopify: back.filter(r => r.shopifyOnly).reduce((s, r) => s + r.value, 0).toFixed(2),
           ...settled(n.name),     // what the gateway paid back, and whether the two agree
           // Says what the document IS, on every row — not just on appended ones. Left blank it read
           // as a broken column in any month with no abandoned-draft refunds.
@@ -428,10 +436,11 @@ app.get('/api/adjustment-report', async (req, res) => {
     const totals = { name: 'TOTAL', created_at: '', customer: `${rows.length} rows` };
     for (const k of sumKeys) totals[k] = rows.reduce((s, r) => s + num(r[k]), 0).toFixed(2);
     totals.refund_value = rows.reduce((s, r) => s + num(r.refund_value), 0).toFixed(2);
+    totals.refund_only_in_shopify = rows.reduce((s, r) => s + num(r.refund_only_in_shopify), 0).toFixed(2);
     totals.refund_settled = rows.reduce((s, r) => s + num(r.refund_settled), 0).toFixed(2);
 
     if ((req.query.format || '').toLowerCase() === 'csv') {
-      const cols = ['name','created_at','customer','place_of_supply','shipping_state','custom_serial','hsn', ...sumKeys, 'refund_value','refund_settled','refund_check','document_state','instruments_issued','instruments_redeemed'];
+      const cols = ['name','created_at','customer','place_of_supply','shipping_state','custom_serial','hsn', ...sumKeys, 'refund_value','refund_only_in_shopify','refund_pieces','refund_settled','refund_check','document_state','instruments_issued','instruments_redeemed'];
       const all = rows.concat([totals]);
       const csv = [cols.join(',')].concat(all.map(r => cols.map(c => {
         const v = r[c] == null ? '' : String(r[c]);
