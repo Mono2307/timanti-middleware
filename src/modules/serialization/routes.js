@@ -52,6 +52,7 @@ const serialization     = require('./index');
 const creditInstruments = require('../adjustments/credit_instruments');
 const { isCadAdvanceOnly } = require('../adjustments/cad_advance');
 const loyaltyEarn = require('../loyalty/earn');
+const conversionGuard = require('../challan/conversion_guard');
 
 // ── One live voucher per source order ──────────────────────────────────────────────────────────
 // '#1079', '1079' and ' #1079 ' are the same order.
@@ -344,6 +345,20 @@ app.post('/api/serial/order-serial', async (req, res) => {
   let token;
   try { token = await getShopifyToken(); }
   catch (e) { console.error(`[order-serial] token fetch failed for ${order.id}:`, e.message); return; }
+
+  // A delivery challan or B2B sale draft must never become an order (founder rule 2026-12-24).
+  // Shopify Basic cannot refuse the conversion, so it is undone here: cancelled, restocked, HQ alerted.
+  // Nothing else runs on such an order — no loyalty points, no payment sync, no invoice number.
+  if (conversionGuard.decide(order).cancel) {
+    const email = require('../../integrations/email');
+    conversionGuard.guardOrder(order, {
+      graphql: (q, v, o) => require('../../core/shopify').graphql(q, v, { ...o, token }),
+      sendEmail: email.sendEmail,
+      alertTo: [email.STORE_EMAIL, config.email.hq].filter(Boolean),
+      log,
+    }).catch(e => console.error(`[conversion-guard] order ${order.name || order.id}:`, e.message));
+    return;
+  }
 
   // Post-tax voucher freeze — runs regardless of serial flags (only touches orders with a VCH code).
   freezeOnlineVoucher(order, token).catch(e => console.error(`[voucher-freeze] order ${order.id}:`, e.message));

@@ -1,0 +1,14 @@
+api_version = "2026-01"
+
+[[extensions]]
+name = "t:name"
+handle = "issued-draft-guard"
+uid = "26df13f1-499a-39a2-e439-fce682d5f92b2bab0557"
+type = "ui_extension"
+
+# Admin block on a DRAFT order: a red "do not convert" banner on any draft marked DC issued or sale
+# issued (or whose DC / sale was cancelled). Shopify Basic cannot refuse the conversion, so this is the
+# warning; the undo is src/modules/challan/conversion_guard.js (cancels the order within seconds).
+[[extensions.targeting]]
+module = "./src/IssuedDraftGuard.jsx"
+target = "admin.draft-order-details.block.render"
