@@ -3,7 +3,7 @@ const assert = require('assert');
 const XLSX = require('xlsx');
 process.env.SUPABASE_URL         ||= 'https://recon-test.invalid';
 process.env.SUPABASE_SERVICE_KEY ||= 'not-a-real-key';
-const { matchAll } = require('./recon_match');
+const { matchAll, paidBy } = require('./recon_match');
 const recon = require('./recon');
 
 let n = 0;
@@ -11,7 +11,7 @@ const t = (name, fn) => { fn(); n++; console.log('  ok  ' + name); };
 const D = (s) => new Date(s + 'T00:00:00Z');
 let id = 0;
 const pay = (amount, date, o = {}) => ({ id: o.id || `T${++id}`, source: 'Pine Labs', paymentMode: 'UPI', amount, date: D(date), name: '', vpa: '', cardLast4: '', ref: '', ...o });
-const doc = (ref, legs, o = {}) => ({ ref, draftRef: '', type: 'order', customer: 'Asha Verma', date: D('2030-03-05'), draftDate: D('2030-03-01'), phone: '',
+const doc = (ref, legs, o = {}) => ({ ref, draftRef: '', type: 'order', customer: 'Asha Verma', date: D('2030-03-05'), draftDate: D('2030-03-01'),
   paid: legs.reduce((a, l) => a + l[0], 0), net: legs.reduce((a, l) => a + l[0], 0), mode: '', refunds: [],
   legs: legs.map(([value, mode, date], i) => ({ slot: i + 1, value, mode, date: date ? D(date) : null })), ...o });
 const run = (txns, docs, o = {}) => { const r = matchAll({ txns, docs, ...o }); return { ...r, ref: (x) => { const l = r.links.get(x.id); return l && l.parts.length ? l.parts.map(p => p.doc.ref).join(' + ') : 'UNLINKED'; }, how: (x) => (r.links.get(x.id) || {}).method }; };
@@ -43,9 +43,9 @@ t('payment mode separates same-amount instalments', () => {
   const r = run([card, link], [doc('#1', [[15000, 'online_link']]), doc('#2', [[15000, 'card']])]);
   assert.deepStrictEqual([r.ref(card), r.ref(link)], ['#2', '#1']);
 });
-t('the payer phone on a payment link beats a same-amount rival', () => {
-  const p = pay(20000, '2030-03-02', { source: 'GoKwik', phone: '9000000001' });
-  const r = run([p], [doc('#1', [[20000, 'online_link']]), doc('#2', [[20000, 'online_link']], { phone: '+91 90000 00001' })]);
+t('the payer named in a UPI ID beats a same-amount rival', () => {
+  const p = pay(20000, '2030-03-02', { source: 'GoKwik', vpa: 'ravirao@okbank' });
+  const r = run([p], [doc('#1', [[20000, 'online_link']]), doc('#2', [[20000, 'online_link']], { customer: 'Ravi Rao' })]);
   assert.strictEqual(r.ref(p), '#2');
 });
 t('a payment long before the draft existed is not its advance', () => {
@@ -58,7 +58,7 @@ t('cash instalments are never expected from a gateway', () => {
 });
 
 t('no proof: the only possible home is linked, but for a person to confirm', () => {
-  const p = pay(55000, '2030-03-02', { paymentMode: 'CARD', name: 'SOMEONE ELSE' });
+  const p = pay(55000, '2030-03-03', { paymentMode: 'CARD', name: 'SOMEONE ELSE' });
   const r = run([p], [doc('#1', [[55000, 'card']])]);
   assert.deepStrictEqual([r.ref(p), r.how(p), r.links.get(p.id).check], ['#1', 'ONLY_FIT', true]);
 });
@@ -68,14 +68,36 @@ t('two payments wanting one instalment: neither gets it', () => {
   assert.deepStrictEqual([a, b].map(r.ref), ['UNLINKED', 'UNLINKED']);
 });
 t('the payer outranks the date, whatever else agrees', () => {
-  const p = pay(50000, '2030-03-02', { source: 'GoKwik', phone: '9000000001' });
-  const r = run([p], [doc('#1', [[50000, 'online_link', '2030-03-02']]), doc('#2', [[50000, 'online_link']], { phone: '9000000001', customer: 'Ravi Rao' })]);
+  const p = pay(50000, '2030-03-02', { source: 'GoKwik', vpa: 'ravirao@okbank' });
+  const r = run([p], [doc('#1', [[50000, 'online_link', '2030-03-02']]), doc('#2', [[50000, 'online_link']], { customer: 'Ravi Rao' })]);
   assert.strictEqual(r.ref(p), '#2');
 });
-t("a UPI ID that is the customer's phone names the payer", () => {
-  const p = pay(40000, '2030-03-03', { vpa: '9000000001@ybl' });
-  const r = run([p], [doc('#1', [[40000, 'upi']]), doc('#2', [[40000, 'upi']], { phone: '+91 90000 00001', customer: 'Ravi Rao' })]);
+t('with no recorded date, the day the draft was raised proves the advance', () => {
+  const p = pay(55000, '2030-03-01', { paymentMode: 'CARD', name: 'SOMEONE ELSE' });
+  const later = doc('#2', [[55000, 'card']], { customer: 'Ravi Rao', draftDate: D('2030-02-10'), date: D('2030-03-20') });
+  const r = run([p], [doc('#1', [[55000, 'card']]), later]);
+  assert.deepStrictEqual([r.ref(p), r.how(p), r.links.get(p.id).check], ['#1', 'INSTALMENT', false]);
+});
+t('a date staff recorded outranks a draft day', () => {
+  const p = pay(5000, '2030-03-01');
+  const r = run([p], [doc('#1', [[5000, 'upi']]), doc('#2', [[5000, 'upi', '2030-03-01']], { customer: 'Ravi Rao' })]);
   assert.strictEqual(r.ref(p), '#2');
+});
+t('advance on the draft day plus balance on the order day is the amount paid', () => {
+  const docs = () => [doc('#1', [[26968 + 10000, 'upi']], { draftDate: D('2030-03-01'), date: D('2030-03-08') })];
+  const a = pay(10000, '2030-03-01'), b = pay(26968, '2030-03-08'), mid = pay(26968, '2030-03-05');
+  const r = run([a, b], docs());
+  assert.deepStrictEqual([r.ref(a), r.ref(b), r.links.get(a.id).check, r.links.get(a.id).proof], ['#1', '#1', false, 'Date']);
+  assert.ok(run([a, mid], docs()).links.get(mid.id).check);      // a part on neither day still needs a person
+});
+t('who paid is described and never blocks a link', () => {
+  const d = { customer: 'Rashmi Iyer' };
+  assert.strictEqual(paidBy({ name: 'RASHMI IYER' }, d), 'Customer');
+  assert.strictEqual(paidBy({ name: 'RAVI RAO' }, d), 'Paid by someone else: RAVI RAO');
+  assert.strictEqual(paidBy({ name: 'null', vpa: 'ra*****@okbank' }, d), 'Hidden (starts "ra", fits the name)');
+  assert.strictEqual(paidBy({ name: 'null', vpa: 'so*****@okbank' }, d), 'Hidden by the gateway');
+  assert.strictEqual(paidBy({ vpa: '9000000001@ybl' }, d), 'UPI ID 9000000001@ybl, no name in it');
+  assert.strictEqual(paidBy({ name: 'null', vpa: '' }, d), 'Not shown by the gateway');
 });
 t('a bill refused at the terminal and then paid in parts belongs to one order', () => {
   const at = D('2030-03-02').getTime() / 60000 + 1073;
@@ -85,12 +107,12 @@ t('a bill refused at the terminal and then paid in parts belongs to one order', 
   assert.deepStrictEqual([r.ref(b), r.how(b)], ['#1', 'BILL']);
   assert.ok(/62975 at 17:53/.test(r.links.get(a.id).notes));
 });
-t('a refused bill explains a mistyped instalment, as a suggestion', () => {
+t('a refused bill explains a mistyped instalment: linked, for a person to correct', () => {
   const at = D('2030-03-02').getTime() / 60000 + 1040;
   const a = pay(50456, '2030-03-02', { at: at + 4 }), b = pay(25000, '2030-03-02', { at: at + 7, source: 'GoKwik' });
   const r = run([a, b], [doc('#D1', [[75546, 'card', '2030-03-02']], { type: 'draft' })], { attempts: [{ id: 'X', amount: 75456, at }, { id: 'Y', amount: 75456, at: at + 1 }] });
-  assert.deepStrictEqual([a, b].map(r.ref), ['UNLINKED', 'UNLINKED']);
-  for (const x of [a, b]) assert.ok(/#D1.*two digits swapped from 75456/.test(r.suggestions.get(x.id)));
+  assert.deepStrictEqual([a, b].map(r.ref), ['#D1', '#D1']);
+  for (const x of [a, b]) { const l = r.links.get(x.id); assert.ok(l.check && /two digits swapped from 75456/.test(l.notes)); }
 });
 
 console.log('one-to-many and many-to-one');
@@ -105,7 +127,7 @@ t('two payments recorded as one figure, one payer known', () => {
   const a = pay(20000, '2030-03-02', { source: 'GoKwik' }), b = pay(6862.77, '2030-03-05', { paymentMode: 'CARD', name: 'ASHA VERMA' });
   const r = run([a, b], [doc('#1', [[26862.77, 'online_link']])]);
   assert.deepStrictEqual([a, b].map(r.ref), ['#1', '#1']);
-  assert.ok(r.links.get(a.id).check);      // one part names nobody: a person confirms
+  assert.strictEqual(r.links.get(a.id).check, false);      // the sum agrees to the paisa and one part names the customer
 });
 t('two anonymous round payments never add up to an instalment', () => {
   const a = pay(5000, '2030-03-02'), b = pay(5000, '2030-03-04');
@@ -124,7 +146,7 @@ t('a mistyped instalment is found through the balance due, and flagged for corre
   assert.strictEqual(r.ref(b), '#1');
   assert.ok(r.links.get(b.id).fix && /correct it in Shopify/.test(r.links.get(b.id).notes));
 });
-t('swapped digits are suggested, never linked', () => {
+t('swapped digits without the recorded date are suggested, never linked', () => {
   const p = pay(75456, '2030-03-02');
   const r = run([p], [doc('#1', [[75546, 'card']])]);
   assert.strictEqual(r.ref(p), 'UNLINKED');

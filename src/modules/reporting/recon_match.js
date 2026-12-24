@@ -10,9 +10,11 @@
  *
  * NO POINTS, NO WEIGHTS. The amount must agree (within Rs1: drafts hold whole rupees) and then the
  * link needs a PROOF. Proofs are ranked, never added up:
- *   PAYER   the payer's phone, UPI ID, card or name is the customer's
- *   DATE    paid within a day of the date staff recorded, in the mode they recorded
+ *   PAYER   the payer's name or UPI ID is the customer's, or that payer already paid for this customer
+ *   DATE    paid within a day of the date staff recorded; where staff recorded none, on the day the
+ *           draft was raised (the advance) or the day it became an order (the balance)
  *   PAISE   agrees to the paisa on a figure that has paise
+ * A different payer is never held against a match: family and friends pay. Phone numbers are not used.
  * If two documents have equally good proof, or two payments want one instalment, nothing is linked.
  * With no proof at all, a payment that has exactly one possible home is linked but marked CHECK.
  *
@@ -24,6 +26,7 @@
  *   INSTALMENTS   one payment recorded as several instalments of the same document
  *   MULTI_DOC     one payment covering instalments on two documents of the same customer
  *   SPLIT         several payments recorded as one instalment
+ *   TYPO          the recorded figure has two digits swapped (always CHECK: Shopify needs correcting)
  *   BALANCE       equals what is still owed, though Shopify records something else (always CHECK)
  *   ONLY_FIT      the only instalment it could be, without proof (always CHECK)
  */
@@ -38,7 +41,6 @@ const days = (a, b) => (a && b ? (a.getTime() - b.getTime()) / DAY : null);
 const near = (a, b, tol = TOL) => Math.abs(a - b) <= tol;
 const dmy = (d) => (d ? `${d.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]}` : '');
 const hhmm = (at) => `${String(Math.floor(at / 60) % 24).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`;
-const ten = (v) => { const d = String(v || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; };
 
 // ── Names ────────────────────────────────────────────────────────────────────
 const NAME_NOISE = new Set(['mr', 'mrs', 'ms', 'dr', 'shri', 'smt', 'kum', 'sri', 'null']);
@@ -92,45 +94,57 @@ function openSlots(doc) {
 
 // ── The proofs ───────────────────────────────────────────────────────────────
 // Can this payment be this instalment at all, and does the date prove it?
-//   same      within a day of the date staff recorded (they often type it the next morning)
+//   same      within a day of the date staff recorded (they often type it the next morning), or, when
+//             they recorded none, of the day the draft was raised or became an order
+//   exact     that date is one staff recorded, which outranks a draft or order day
 //   possible  not contradicted
 function timing(txn, slot) {
   if (!txn.date) return { possible: true, same: false, txt: '' };
   const { doc } = slot, open = !doc.date || doc.type === 'draft';
   if (slot.date) {
     const d = Math.abs(days(txn.date, slot.date));
-    return { possible: d <= 45, same: d <= 1, txt: `paid ${dmy(txn.date)}, recorded ${dmy(slot.date)}` };
+    return { possible: d <= 45, same: d <= 1, exact: d <= 1, txt: `paid ${dmy(txn.date)}, recorded ${dmy(slot.date)}` };
   }
   // No date on the instalment: the money must arrive between the draft being raised and the order.
   const start = doc.draftDate || doc.date, end = open ? null : doc.date;
   if (!start) return { possible: true, same: false, txt: '' };
   const early = days(start, txn.date), late = end ? days(txn.date, end) : 0;
-  const near1 = Math.abs(days(txn.date, start)) <= 1 && (!end || days(end, start) <= 1);
-  return { possible: early <= 1 && late <= 3 && days(txn.date, start) <= 180, same: near1,
-    txt: near1 ? `paid ${dmy(txn.date)}, the day of the ${open ? 'draft' : 'order'}` : `paid ${dmy(txn.date)}, ${end ? `between draft ${dmy(start)} and order ${dmy(end)}` : `draft open since ${dmy(start)}`}` };
+  const possible = early <= 1 && late <= 3 && days(txn.date, start) <= 180;
+  const atEnd = !!end && Math.abs(days(txn.date, end)) <= 1, atStart = Math.abs(days(txn.date, start)) <= 1;
+  return { possible, same: possible && (atStart || atEnd), atStart, atEnd,
+    txt: atStart || atEnd ? `paid ${dmy(txn.date)}, ${atEnd ? `when it became an order (${dmy(end)})` : `when the draft was raised (${dmy(start)})`}` : `paid ${dmy(txn.date)}, ${end ? `between draft ${dmy(start)} and order ${dmy(end)}` : `draft open since ${dmy(start)}`}` };
 }
 
-const customerKey = (doc) => ten(doc.phone) || nameTokens(doc.customer).sort().join(' ');
+const customerKey = (doc) => nameTokens(doc.customer).sort().join(' ');
 
 // Everything about a payment that identifies who paid. Masked UPI IDs ("***@okicici") do not count.
 function payerIds(txn) {
   const out = [], v = String(txn.vpa || '').toLowerCase().trim();
   if (/^[^*@]{3,}@[a-z]/.test(v)) out.push(v);
   if (/^\d{4}$/.test(txn.cardLast4 || '') && nameTokens(txn.name).length) out.push(`card${txn.cardLast4}${nameTokens(txn.name).sort().join('')}`);
-  if (ten(txn.phone)) out.push(ten(txn.phone));
   return out;
 }
 
 // Why we know the customer made this payment, or '' if we do not.
 function payerProof(txn, doc, known) {
-  const phone = ten(doc.phone);
-  if (phone && ten(txn.phone) === phone) return "payer's phone is the customer's";
-  const upi = String(txn.vpa || '').split('@')[0];
-  if (phone && /^\d{10,12}$/.test(upi) && ten(upi) === phone) return "UPI ID is the customer's phone";
   if (nameSim(txn.name, doc.customer) >= 0.6) return `paid by ${txn.name}`;
   if (nameSim(txn.vpa, doc.customer) >= 0.6) return `UPI ID ${txn.vpa} is the customer's name`;
   const mine = known && known.get(customerKey(doc));
   return mine && payerIds(txn).some(id => mine.has(id)) ? 'same payer as another payment by this customer' : '';
+}
+
+// Who paid, in words, for the sheet. Information only: it never blocks a link.
+function paidBy(txn, doc) {
+  const name = /^null$/i.test(txn.name || '') ? '' : String(txn.name || '').trim(), upi = String(txn.vpa || '').trim();
+  const who = nameTokens(name).length ? name : /@/.test(upi) ? upi : '';
+  if (!who) return 'Not shown by the gateway';
+  if (/\*/.test(who)) {
+    const seen = (/^[a-z]{2,}/i.exec(who) || [''])[0].toLowerCase();
+    return seen && nameTokens(doc.customer).some(t => t.startsWith(seen)) ? `Hidden (starts "${seen}", fits the name)` : 'Hidden by the gateway';
+  }
+  if (!nameTokens(who).length) return `UPI ID ${who}, no name in it`;
+  const like = nameSim(who, doc.customer);
+  return like >= 0.6 ? 'Customer' : like > 0 ? `Name partly matches: ${who}` : `Paid by someone else: ${who}`;
 }
 
 const hasPaise = (v) => Math.abs(v - Math.round(v)) > 0.004;
@@ -145,7 +159,7 @@ function test(txn, slot, known) {
   const paise = hasPaise(txn.amount) && (near(slot.left, txn.amount, 0.011) || (near(slot.doc.net, txn.amount, 0.011)));
   if (mode === false && !payer && !paise) return null;
   const date = when.same && mode !== false;
-  return { mode, payer, paise, date, when, proven: !!(payer || date || paise), rank: (payer ? 8 : 0) + (date ? 4 : 0) + (paise ? 2 : 0) + (mode ? 1 : 0) };
+  return { mode, payer, paise, date, when, proven: !!(payer || date || paise), rank: (payer ? 16 : 0) + (date ? (when.exact ? 8 : 4) : 0) + (paise ? 2 : 0) + (mode ? 1 : 0) };
 }
 
 const proofNames = (x) => [x.payer && 'Payer', x.date && 'Date', x.paise && 'Paise', x.mode && 'Mode'].filter(Boolean).join(' + ');
@@ -318,7 +332,7 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
         for (let k = 2; k <= Math.min(MAX_SPLIT, s.length); k++) for (const g of combos(s, k)) {
           if (!near(sum(g, 'left'), t.amount) || g.every(x => offGateway(x.mode))) continue;
           const w = g.map(x => timing(t, x));
-          if (w.every(x => x.possible) && (payer || w.every(x => x.same))) hits.push({ doc, g, payer, date: w.every(x => x.same), txt: w[0].txt });
+          if (w.every(x => x.possible) && (payer || w.every(x => x.exact))) hits.push({ doc, g, payer, date: w.every(x => x.exact), txt: w[0].txt });
         }
       }
       if (hits.length !== 1) continue;
@@ -343,7 +357,9 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
     return false;
   };
 
-  // 7. Several payments recorded as one figure. Proven only if every part is the customer's.
+  // 7. Several payments recorded as one figure. Proven if every part is the customer's; or one part is and
+  // the sum agrees to the paisa; or two parts landed on its own days: the advance when the draft was
+  // raised and the balance when it became an order, or both on the recorded date.
   const split = (proven) => {
     for (const s of free()) {
       const pool = open().filter(t => t.amount < s.left - TOL && timing(t, s).possible);
@@ -351,13 +367,17 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
       if (fits.length !== 1) continue;
       const c = fits[0], total = sum(c, 'amount'), who = c.map(t => payerProof(t, s.doc, known));
       if (free().some(o => o.doc !== s.doc && near(o.left, total) && c.every(t => timing(t, o).possible))) continue;
-      const all = who.every(Boolean);
-      if (proven !== all) continue;
+      const all = who.every(Boolean), w = c.map(t => timing(t, s));
+      const paise = hasPaise(total) && near(total, s.left, 0.011) && who.some(Boolean);
+      const dated = c.length === 2 && total % 5000 !== 0 && !c.some(t => modeFits(t, s.mode) === false)
+        && (s.date ? w.every(x => x.same) : (w[0].atStart && w[1].atEnd) || (w[1].atStart && w[0].atEnd));
+      const sure = all || paise || dated;
+      if (proven !== sure) continue;
       // Not everyone named: only two parts making a figure that is not round, and either one of them is
       // the customer's or both are in the recorded mode.
-      if (!all && (c.length > 2 || total % 5000 === 0 || (!who.some(Boolean) && c.some(t => modeFits(t, s.mode) === false)))) continue;
-      c.forEach((t, i) => accept(t, [{ doc: s.doc, amount: t.amount, slots: i === 0 ? [s] : [] }], 'SPLIT', { proof: all ? 'Payer' : '', check: !all,
-        notes: [`Part ${i + 1} of ${c.length}: ${c.map(x => x.amount).join(' + ')} = ${name(s)} (${s.value})`, who[i], timing(t, s).txt, !all && 'nothing names the payer on every part'].filter(Boolean).join('; ') }));
+      if (!sure && (c.length > 2 || total % 5000 === 0 || (!who.some(Boolean) && c.some(t => modeFits(t, s.mode) === false)))) continue;
+      c.forEach((t, i) => accept(t, [{ doc: s.doc, amount: t.amount, slots: i === 0 ? [s] : [] }], 'SPLIT', { proof: [(all || paise) && 'Payer', dated && 'Date', paise && 'Paise'].filter(Boolean).join(' + '), check: !sure,
+        notes: [`Part ${i + 1} of ${c.length}: ${c.map(x => x.amount).join(' + ')} = ${name(s)} (${s.value})`, who[i], w[i].txt, paise && 'the sum agrees to the paisa', !sure && 'nothing names the payer on every part'].filter(Boolean).join('; ') }));
       return true;
     }
     return false;
@@ -392,6 +412,23 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
     return false;
   };
 
+  const digits = (v) => String(Math.round(v)).split('').sort().join('');
+  const swapped = (a, b) => { const gap = Math.abs(a - b); return gap > TOL && gap <= b * 0.02 && Math.round(gap) % 9 === 0 && digits(a) === digits(b); };
+
+  // 8b. Staff typed the figure with two digits swapped (75,546 for a bill of 75,456). Only on a recorded
+  // date, only when nothing else could be meant, and always CHECK because Shopify needs correcting.
+  const typo = () => {
+    const claims = [...bills.filter(b => b.parts.every(t => !links.has(t.id) && !t.isTest)).map(b => ({ v: b.amount, ts: b.parts, bill: b })),
+      ...open().filter(t => !bills.some(b => b.parts.includes(t))).map(t => ({ v: t.amount, ts: [t] }))];
+    const hits = claims.flatMap(c => free().filter(s => swapped(c.v, s.left) && c.ts.every(t => { const w = timing(t, s); return w.possible && w.exact; })).map(s => ({ c, s })));
+    const hit = hits.find(h => !hits.some(o => o !== h && (o.c === h.c || o.s === h.s)));
+    if (!hit) return false;
+    const { c, s } = hit;
+    c.ts.forEach((t, i) => accept(t, [{ doc: s.doc, amount: t.amount, slots: i === 0 ? [s] : [] }], 'TYPO', { fix: true, proof: c.bill ? 'Bill + Date' : 'Date',
+      notes: `${s.doc.ref} records ${s.value}, two digits swapped from ${c.v}${c.bill ? ` (${billText(c.bill)})` : ''}; ${timing(t, s).txt}. Correct the figure in Shopify` }));
+    return true;
+  };
+
   // 9. No proof, but exactly one instalment it could be and exactly one payment that could be it.
   const onlyFit = () => {
     const pairs = [];
@@ -404,16 +441,15 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
   };
 
   singles();
-  while (billed() || grouped() || multi() || split(true) || balance() || split(false) || onlyFit()) singles();
+  while (billed() || grouped() || multi() || split(true) || balance() || typo() || split(false) || onlyFit()) singles();
   for (const b of bills) for (const t of b.parts) {
     const l = links.get(t.id);
-    if (l && l.method !== 'BILL' && l.method !== 'MANUAL' && l.parts.length === 1 && b.parts.every(o => links.get(o.id) && links.get(o.id).parts.some(p => p.doc === l.parts[0].doc))) {
+    if (l && !['BILL', 'TYPO', 'MANUAL'].includes(l.method) && l.parts.length === 1 && b.parts.every(o => links.get(o.id) && links.get(o.id).parts.some(p => p.doc === l.parts[0].doc))) {
       l.proof = [l.proof, 'Bill'].filter(Boolean).join(' + '); l.notes += `; ${billText(b)}`;
     }
   }
 
   // ── Suggestions for what is left. Never links. ──
-  const digits = (v) => String(Math.round(v)).split('').sort().join('');
   const suggestions = new Map();
   const left = open();
   for (const t of left) {
@@ -424,8 +460,7 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
       if (!when.possible) continue;
       // Two digits swapped when staff typed it, alone, or for the bill this payment was part of.
       for (const [total, how] of [[t.amount, ''], ...(bill ? [[bill.amount, billText(bill)]] : [])]) {
-        const gap = Math.abs(total - s.left);
-        if (gap > TOL && gap <= s.left * 0.02 && Math.round(gap) % 9 === 0 && digits(total) === digits(s.left)) {
+        if (swapped(total, s.left)) {
           out.push({ k: 5, txt: `${tag}: ${s.value} is recorded, two digits swapped from ${total}${how ? ` (${how})` : ''}. Correct Shopify, then type ${s.doc.ref} here` });
         }
       }
@@ -463,4 +498,4 @@ function matchRefunds({ refunds, txns, links, docs, byRef, overrides }) {
   return out;
 }
 
-module.exports = { matchAll, nameSim, modeFits, offGateway, r2, days };
+module.exports = { matchAll, nameSim, paidBy, modeFits, offGateway, r2, days };

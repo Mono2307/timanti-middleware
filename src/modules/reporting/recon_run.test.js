@@ -50,6 +50,7 @@ const pine = (amount, id) => Buffer.from(`Txn Status,Type,Amount,Transaction ID,
     let r = await post({ files });
     assert.strictEqual(r.status, 200, JSON.stringify(r.body));
     assert.strictEqual(r.body.rows[0].OrderRef, '#1');
+    assert.deepStrictEqual([r.body.rows[0].Confidence, r.body.rows[0].PaidBy], ['MEDIUM', 'Not shown by the gateway']);   // one proof: the recorded date
     assert.strictEqual(r.body.saved, false);
     assert.strictEqual(db.recon_records.length, 0);
     ok('without the secret: reconciles against live orders, stores nothing');

@@ -4,7 +4,7 @@ const fs   = require('fs');
 const path = require('path');
 const { parse: csvParse } = require('csv-parse/sync');
 const XLSX = require('xlsx');
-const { matchAll, offGateway, r2 } = require('./recon_match');
+const { matchAll, paidBy, offGateway, r2 } = require('./recon_match');
 const { piecesText } = require('./order_refunds');
 
 // ── Date helpers ───────────────────────────────────────────────────────────────
@@ -228,7 +228,6 @@ function loadGKTxns(src) {
         utr:             '',
         paymentMode:     (r['Payment Mode'] || '').toUpperCase(),
         vpa:             (r['Payer vpa'] || '').trim(),
-        phone:           (r['Phone'] || '').replace(/\D/g, '').slice(-10),
         cardLast4:       (r['Card Last 4 Digits'] || '').trim(),
         platformOrderId: '',
       });
@@ -408,7 +407,7 @@ function docsFromSales(rows, { ledger = [], ignore = [], archived = [] } = {}) {
     if (!d) {
       const m = r._meta || {};
       d = { ref, type: r.order_name ? 'order' : 'draft', draftRef: r.order_name ? r.draft_name || '' : '', draftId: m.draftId || '', customer: r.customer || '',
-        date: asDate(m.createdAt), draftDate: asDate(m.draftCreatedAt), phone: m.phone || '',
+        date: asDate(m.createdAt), draftDate: asDate(m.draftCreatedAt),
         paid: money(r.amount_paid), net: money(r.net_to_collect), mode: r.payment_mode || '',
         legs: (m.legs || []).filter(l => l.type !== 'cad_advance' || !offGateway(l.mode)).map(l => ({ slot: l.slot, value: r2(l.value), mode: l.mode || '', date: asDate(l.date) })),
         refunds: (m.refunds || []).map(l => ({ value: r2(l.value), mode: l.mode || '', date: asDate(l.date), utr: l.ref || '',
@@ -453,6 +452,20 @@ function role(amount, doc, parts) {
   return amount > doc.net + 1.5 ? 'overpayment' : 'part_payment';
 }
 
+// How sure the link is, by counting independent proofs. It says how well the payment is tied to the
+// document; Review says whether a person must act (a sure match can still need Shopify corrected).
+//   CERTAIN  the gateway names the draft or order, or the accountant set it
+//   HIGH     two or more of payer, date, paise, terminal bill
+//   MEDIUM   one of them
+//   LOW      none: the only place the amount fits
+function confidence(link) {
+  if (!link || !link.parts.length) return link ? 'CERTAIN' : 'NONE';
+  if (link.parts.some(p => p.doc.missing)) return 'LOW';
+  if (link.method === 'MANUAL' || link.method === 'REFERENCE') return 'CERTAIN';
+  const n = ['Payer', 'Date', 'Paise', 'Bill'].filter(k => String(link.proof).includes(k)).length;
+  return n >= 2 ? 'HIGH' : n ? 'MEDIUM' : 'LOW';
+}
+
 function paymentRow(t, link, suggestion) {
   const parts = (link && link.parts) || [];
   const doc = parts[0] && parts[0].doc;
@@ -465,7 +478,7 @@ function paymentRow(t, link, suggestion) {
     Source: t.source, TxnType: 'PAYMENT', TxnDate: fmtDate(t.date), SettlementDate: fmtDate(t.settlDate), TxnID: t.id,
     PaymentMode: t.paymentMode || '', Cardholder: t.name && t.name !== 'null' ? t.name : (t.vpa || ''), CardLast4: t.cardLast4 || '',
     GrossAmount: f2(t.amount), Fee: f2(t.fee), NetPaid: t.utr ? f2(t.netPaid) : '', SettlementUTR: t.utr || '',
-    OrderRef: ref, Review: review, Suggestion: ref === 'UNLINKED' && !link ? suggestion || '' : '',
+    OrderRef: ref, Review: review, Confidence: ref === 'TEST' ? '' : confidence(link), PaidBy: known ? paidBy(t, doc) : '', Suggestion: ref === 'UNLINKED' && !link ? suggestion || '' : '',
     Customer: known ? doc.customer : '', OrderTotal: known ? f2(doc.total) : '', NetToCollect: known ? f2(doc.net) : '',
     TaxableValue: known ? f2(doc.taxable) : '', IGST: known ? f2(doc.igst) : '', SGST: known ? f2(doc.sgst) : '', CGST: known ? f2(doc.cgst) : '',
     ShippingState: known ? doc.shippingState : '', CustomSerial: known ? doc.serial : '', EntityType: known ? doc.type : '',
@@ -582,7 +595,7 @@ function reconcile({ data, docs, ignored = new Set(), overrides = {}, instrument
     PaymentMode: parent ? parent.paymentMode : '', Cardholder: parent ? parent.name || parent.vpa || '' : '', CardLast4: parent ? parent.cardLast4 || '' : '',
     GrossAmount: f2(-g.amount), Fee: f2(0), NetPaid: f2(-g.amount), SettlementUTR: g.utr,
     OrderRef: doc ? doc.ref : g.ref || 'UNLINKED', SystemRef: doc ? doc.ref : g.ref || 'UNLINKED', SystemReview: recorded || (!doc && ignored.has(g.ref)) ? 'OK' : 'CHECK', Customer: doc ? doc.customer : '',
-    Review: recorded || (!doc && ignored.has(g.ref)) ? 'OK' : 'CHECK', MatchMethod: parent ? 'REFUND_OF_PAYMENT' : 'REFUND', Proof: parent ? 'Gateway names the payment' : '', Role: 'refund',
+    Confidence: parent || g.ref ? 'CERTAIN' : doc ? 'MEDIUM' : 'LOW', Review: recorded || (!doc && ignored.has(g.ref)) ? 'OK' : 'CHECK', MatchMethod: parent ? 'REFUND_OF_PAYMENT' : 'REFUND', Proof: parent ? 'Gateway names the payment' : '', Role: 'refund',
     Notes: `Taken out of payout ${g.utr}${parent ? `; refunds payment ${parent.id} of ${fmtDate(parent.date)}` : ''}${recorded ? '' : '; not recorded in Shopify'}`,
   }));
 

@@ -325,7 +325,6 @@ function collectClosedPlans({ from, to }, rows, plans, { withMeta } = {}) {
 // originating draft by walking the completed drafts and indexing them by order_id.
 // Keyed by the numeric order id, which is what `draft_order.order_id` holds.
 
-const draftPhone = (d) => String((d.customer && d.customer.phone) || d.shipping_address?.phone || d.billing_address?.phone || '').replace(/\D/g, '').slice(-10);
 
 async function buildOrderToDraftMap(deps) {
   const { axios, storeUrl, token } = deps;
@@ -339,7 +338,7 @@ async function buildOrderToDraftMap(deps) {
       resp = await axios.get(pageUrl, { headers: { 'X-Shopify-Access-Token': token }, timeout: 30000 });
     } catch (_) { break; }   // lineage is enrichment — never fail the whole report over it
     for (const d of (resp.data.draft_orders || [])) {
-      if (d.order_id) map[String(d.order_id)] = { name: d.name || '', id: String(d.id), createdAt: d.created_at || '', phone: draftPhone(d) };
+      if (d.order_id) map[String(d.order_id)] = { name: d.name || '', id: String(d.id), createdAt: d.created_at || '' };
     }
     const link = resp.headers['link'] || '';
     const next = link.match(/<([^>]+)>;\s*rel="next"/);
@@ -438,7 +437,7 @@ async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plan
           storeState, shipState,
         });
         rows.push({
-          ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: n.createdAt, draftCreatedAt: origin.createdAt || '', draftId: origin.id || '', phone: origin.phone || '', legs, refunds: refundList } } : {}),
+          ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: n.createdAt, draftCreatedAt: origin.createdAt || '', draftId: origin.id || '', legs, refunds: refundList } } : {}),
           stage,
           // order · buy plan (a plan's draft converted). An order is never a savings plan.
           sale_kind:     plan ? 'buy plan' : 'order',
@@ -671,7 +670,7 @@ async function collectDrafts(deps, { from, to }, rows, plans = NO_PLANS, savings
         storeState, shipState,
       });
       rows.push({
-        ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: d.created_at, draftId: String(d.id), phone: draftPhone(d), legs: draftLegs.inst, refunds: refundList } } : {}),
+        ...(deps.withMeta && idx === 0 ? { _meta: { createdAt: d.created_at, draftId: String(d.id), legs: draftLegs.inst, refunds: refundList } } : {}),
         stage,
         sale_kind:   saleKind,
         payment_type: isSavings ? `savings plan · ${paymentType}` : plan ? `buy plan · ${paymentType}` : paymentType,

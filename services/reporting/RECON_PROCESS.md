@@ -50,12 +50,26 @@ the amount must agree within ₹1, and then one of these must **prove** it. The 
 | Proof | Means |
 |---|---|
 | Reference | The payment itself carries the draft or order number |
-| Payer | The payer's phone, UPI ID, card or name is the customer's |
-| Date | Paid within a day of the date recorded on the instalment, and the mode does not disagree |
+| Payer | The name on the card or UPI ID is the customer's, or that payer already paid for this customer |
+| Date | Paid within a day of the date recorded on the instalment, and the mode does not disagree. Where no date was recorded: on the day the draft was raised (advance) or became an order (balance) |
 | Paise | Agrees to the paisa on a figure that has paise |
 | Bill | The terminal was tried for the whole bill, failed, and within 45 minutes payments adding up to it went through |
 
-Proofs are ranked Payer, Date, Paise, Mode. The better-proven order wins; **equal proof links nothing**.
+Phone numbers are not used. Family and friends pay, so a different payer never blocks a link: `PaidBy` says
+"Paid by someone else" for information, and the other proofs decide.
+
+| Confidence | Means |
+|---|---|
+| CERTAIN | The gateway names the draft or order, or the accountant set it |
+| HIGH | Two or more proofs |
+| MEDIUM | One proof |
+| LOW | No proof: the only place it fits |
+| NONE | Not linked |
+
+`Confidence` is how well the payment is tied to the order. `Review` is whether someone must act: a well-proven
+payment is still CHECK if Shopify's figure needs correcting.
+
+Proofs are ranked Payer, recorded Date, draft or order day, Paise, Mode. The better-proven order wins; **equal proof links nothing**.
 
 | Method | Meaning | Review |
 |---|---|---|
@@ -63,7 +77,8 @@ Proofs are ranked Payer, Date, Paise, Mode. The better-proven order wins; **equa
 | REFERENCE | The gateway named the order | OK |
 | INSTALMENT | One payment, one instalment, proven | OK (CHECK if the mode disagrees) |
 | BILL, INSTALMENTS, MULTI_DOC | Paid in parts; recorded in parts; one swipe for two orders of one customer | OK |
-| SPLIT | Several payments recorded as one figure | OK if every part is the customer's, else CHECK |
+| SPLIT | Several payments recorded as one figure | OK if every part is the customer's, or one is and the sum agrees to the paisa, or the parts landed on the draft day and the order day; else CHECK |
+| TYPO | Shopify's figure has two digits swapped, on the recorded date | CHECK: correct Shopify |
 | BALANCE | Equals what is still owed, but Shopify does not record it | CHECK: correct Shopify |
 | ONLY_FIT | The only place it can go, with no proof | CHECK |
 
