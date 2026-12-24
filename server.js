@@ -40,14 +40,7 @@ const { conversionBlock: buyPlanConversionBlock } = require('./src/modules/payme
 
 const app = express();
 app.use(cors());
-const globalJson = express.json({ verify: (req, _res, buf) => { req.rawBody = buf.toString('utf8'); } });
-// POST /api/recon carries months of gateway exports and has its own 25mb parser on the route. This
-// one runs first with express's 100kb default, so without the skip it 413s before the route is reached.
-app.use((req, res, next) => (req.path === '/api/recon' ? next() : globalJson(req, res, next)));
-// Every body that is not JSON arrives as text — EXCEPT images. An image read here would hit the
-// 100 KB default limit (413 on any phone photo) and, below it, be consumed as a string before
-// /api/repairs/photo's own raw parser could read the bytes.
-app.use(express.text({ type: (req) => !String(req.headers['content-type'] || '').toLowerCase().startsWith('image/') }));
+require('./src/core/body').mountBodyParsers(app);   // JSON, then text; recon uploads and images are left to their routes
 
 // Shared primitives live in src/core/ — one definition, one place to change.
 const { supabase } = require('./src/core/supabase');
