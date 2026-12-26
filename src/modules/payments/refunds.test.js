@@ -128,6 +128,10 @@ t('#1052: old gold on an order with no net field, and a refund for a piece, leav
   assert.strictEqual(s.isFull, true);
   assert.ok(s.amountPending < 1);
 });
+t('server.js hands over the unrounded total (rounding 546550.96 up left Rs1 owing on #1052)', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../../../server.js'), 'utf8');
+  assert.ok(src.includes('orderCollectionBase(mfMap, parseFloat(order.total_price || 0))'));
+});
 t('a refund with no piece recorded still raises the balance, as on a draft', () => {
   assert.strictEqual(orderState({ amount_paid: '100000', amount_to_be_collected: '100000', refund_1_value: '10000' }, 100000).amountPending, 10000);
 });

@@ -2510,7 +2510,8 @@ async function applyPaymentTagsToOrder(orderId, token) {
   // Balance reconciles against the NET-to-collect (total − post-tax adjustments), never gross.
   // amount_pending is DERIVED. Fallback to gross when the net field is absent.
   // Order-only rule: see orderCollectionBase for old orders with no net field and for returned pieces.
-  const netBase = orderCollectionBase(mfMap, totalPrice).base;
+  // The unrounded total: rounding first turned 96 paise into Rs1, and #1052 into a part-paid order.
+  const netBase = orderCollectionBase(mfMap, parseFloat(order.total_price || 0)).base;
   // Refunds carry through from the draft (copyDraftMetafieldsToOrder brings the legs across), so an
   // order converted after a partial refund keeps a correct balance. Same rule as the draft twin:
   // amount_paid stays GROSS and the settled figure is derived. See payments/refunds.
