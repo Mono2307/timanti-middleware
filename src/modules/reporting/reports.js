@@ -13,7 +13,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 const { readInstallments, installmentModes } = require('../payments/installments');
-const { readRefunds } = require('../payments/refunds');
+const { readRefunds, orderCollectionBase } = require('../payments/refunds');
 const { fetchShopifyRefunds, mergeRefunds, refundColumns, idOf } = require('./order_refunds');
 const S = require('../payments/buy-plan/schedule');
 const SR = require('../payments/savings-plan/rules');
@@ -402,9 +402,9 @@ async function collectOrders(deps, { from, to }, rows, draftByOrderId = {}, plan
       const legCols    = legColumns(legs, refundLegs);
       const refunded = num(mf.amount_refunded);
       const netPaid  = r2(paid - refunded);
-      const net     = mf.amount_to_be_collected != null ? num(mf.amount_to_be_collected)
-                                                        : num(n.totalPriceSet?.shopMoney?.amount);
-      const pending = Math.max(0, r2(net - netPaid));
+      const collect = orderCollectionBase(mf, num(n.totalPriceSet?.shopMoney?.amount));
+      const net     = collect.net;
+      const pending = Math.max(0, r2(collect.base - netPaid));
       const isFull  = mf.is_finalized === 'true' || String(mf.payment_status || '').toLowerCase() === 'full' || (netPaid > 0 && pending < 1);
       // A document whose collections all went back is not a partial sale, whatever the gross says.
       const isRefunded = refunded > 0 && netPaid < 1;

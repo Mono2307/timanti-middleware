@@ -309,7 +309,7 @@ const savingsRedeem = require('./src/modules/payments/savings-plan/redeem');
 // paymentState is the single place the net-of-refund balance is derived, so the four call sites that
 // compute one cannot drift. See src/modules/payments/refunds.js.
 const {
-  readRefunds, sumRefunds, paymentState,
+  readRefunds, sumRefunds, paymentState, orderCollectionBase,
 } = require('./src/modules/payments/refunds');
 const { createRefundHandlers } = require('./src/modules/payments/refund_handlers');
 const backfillInstallments = require('./src/modules/payments/backfill-installments');
@@ -2509,8 +2509,8 @@ async function applyPaymentTagsToOrder(orderId, token) {
 
   // Balance reconciles against the NET-to-collect (total − post-tax adjustments), never gross.
   // amount_pending is DERIVED. Fallback to gross when the net field is absent.
-  const netRaw  = parseFloat(mf('amount_to_be_collected'));
-  const netBase = Number.isFinite(netRaw) && netRaw >= 0 ? netRaw : totalPrice;
+  // Order-only rule: see orderCollectionBase for old orders with no net field and for returned pieces.
+  const netBase = orderCollectionBase(mfMap, totalPrice).base;
   // Refunds carry through from the draft (copyDraftMetafieldsToOrder brings the legs across), so an
   // order converted after a partial refund keeps a correct balance. Same rule as the draft twin:
   // amount_paid stays GROSS and the settled figure is derived. See payments/refunds.

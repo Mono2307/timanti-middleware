@@ -119,4 +119,26 @@ t('a refund of a few paise does not flip a paid document to unpaid', () => {
   assert.strictEqual(s.isFull, true);
 });
 
+const { orderCollectionBase } = require('./refunds');
+const items = (...a) => JSON.stringify(a.map(amount => ({ title: 'x', amount })));
+const orderState = (mf, total) => paymentState({ amountPaid: +mf.amount_paid, amountRefunded: sumRefunds(readRefunds(mf)), collectionBase: orderCollectionBase(mf, total).base });
+t('#1052: old gold on an order with no net field, and a refund for a piece, leave nothing owed', () => {
+  const mf = { amount_paid: '132630', old_gold_value: '413920', refund_1_value: '16626', refund_1_items: items(16626) };
+  const s = orderState(mf, 546550.96);
+  assert.strictEqual(s.isFull, true);
+  assert.ok(s.amountPending < 1);
+});
+t('a refund with no piece recorded still raises the balance, as on a draft', () => {
+  assert.strictEqual(orderState({ amount_paid: '100000', amount_to_be_collected: '100000', refund_1_value: '10000' }, 100000).amountPending, 10000);
+});
+t('the net field wins over the total; a real balance stays; items never count for more than the leg', () => {
+  assert.strictEqual(orderCollectionBase({ amount_to_be_collected: '90000', old_gold_value: '10000' }, 100000).base, 90000);
+  assert.strictEqual(orderState({ amount_paid: '40000', amount_to_be_collected: '100000', refund_1_value: '5000', refund_1_items: items(5000) }, 100000).amountPending, 60000);
+  assert.strictEqual(orderCollectionBase({ refund_1_value: '100', refund_1_items: items(500) }, 1000).base, 900);
+  assert.strictEqual(orderCollectionBase({ refund_1_value: '100', refund_1_items: 'not json' }, 1000).base, 1000);
+});
+t('every piece refunded in full reads as refunded, not paid', () => {
+  assert.strictEqual(orderState({ amount_paid: '5000', refund_1_value: '5000', refund_1_items: items(5000) }, 5000).isUnpaid, true);
+});
+
 console.log(`\n${n} assertions passed`);

@@ -118,7 +118,32 @@ function paymentState({ amountPaid, amountRefunded = 0, collectionBase, epsilon 
   return { netPaid, amountPending, isUnpaid, isFull, isPartial };
 }
 
+// What a FINISHED ORDER still had to collect in money. Drafts do not use this.
+//
+// Two things differ from a draft. An order from before amount_to_be_collected existed has only its
+// gross total, so the old gold, voucher and exchange note come off here (as syncAmountToCollect does
+// on a draft); without that, #1052 read as owing its whole old-gold value. And a refund recorded
+// against a piece (refund_N_items, the Partial refund action) is for goods that came back, so the
+// customer owes that much less: money back on a finished order must not reopen a balance.
+// A refund typed in with no piece keeps the draft rule, where it does raise the balance.
+function orderCollectionBase(mfMap, total) {
+  const map = mfMap || {};
+  const abs = (k) => Math.abs(parseFloat(map[k]) || 0);
+  const net = parseFloat(map.amount_to_be_collected);
+  const base = Number.isFinite(net) && net >= 0 ? net
+    : Math.max(0, (Number(total) || 0) - abs('old_gold_value') - abs('voucher_value') - abs('exchange_note_value'));
+  let returned = 0;
+  for (const leg of readRefunds(map)) {
+    let items = [];
+    try { items = JSON.parse(map[`refund_${leg.slot}_items`] || '[]'); } catch { items = []; }
+    const sum = (Array.isArray(items) ? items : []).reduce((s, i) => s + (parseFloat(i.amount) || 0), 0);
+    returned += Math.min(leg.value, sum);
+  }
+  return { net: base, returned, base: Math.max(0, base - returned) };
+}
+
 module.exports = {
+  orderCollectionBase,
   MAX_REFUNDS,
   readRefunds,
   sumRefunds,
