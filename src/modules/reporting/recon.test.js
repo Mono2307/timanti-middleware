@@ -142,6 +142,14 @@ t('a refused bill explains a mistyped instalment: linked, for a person to correc
   assert.deepStrictEqual([a, b].map(r.ref), ['#D1', '#D1']);
   for (const x of [a, b]) { const l = r.links.get(x.id); assert.ok(l.check && /two digits swapped from 75456/.test(l.notes)); }
 });
+t('a refused bill still belongs to the order after a later instalment is paid on it (a buy plan)', () => {
+  const at = D('2030-03-02').getTime() / 60000 + 1040;
+  const a = pay(50456, '2030-03-02', { at: at + 4 }), b = pay(25000, '2030-03-02', { at: at + 7, source: 'GoKwik' });
+  const d = doc('#D1', [[75456, 'card', '2030-03-02'], [15000, 'online_link', '2030-04-12']], { type: 'draft' });
+  const r = run([a, b], [d], { attempts: [{ id: 'X', amount: 75456, at }] });
+  assert.deepStrictEqual([a, b].map(x => [r.ref(x), r.how(x), r.links.get(x.id).check]), [['#D1', 'BILL', false], ['#D1', 'BILL', false]]);
+  assert.deepStrictEqual(r.openSlots.map(x => x.value), [15000]);
+});
 
 console.log('one-to-many and many-to-one');
 t('one payment recorded as two instalments', () => {

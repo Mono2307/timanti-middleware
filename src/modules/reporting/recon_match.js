@@ -331,19 +331,26 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
   // 4. The terminal was tried for the whole bill first.
   const bills = findBills(attempts, txns.filter(t => !t.isTest));
   const billText = (b) => `the terminal was first tried for ${b.amount} at ${hhmm(b.at)} and did not go through; ${b.parts.map(t => t.amount).join(' + ')} followed`;
+  // The instalments the bill was recorded as: all of them, or those of that day when others were paid on
+  // another (a buy plan keeps adding instalments after its first).
+  const billSlots = (d, b) => {
+    const legs = slotsOf(d.ref), day = legs.filter(s => timing(b.parts[0], s).same);
+    if (!day.some(s => !offGateway(s.mode))) return null;
+    return [legs, day].find(g => near(sum(g, 'value'), b.amount)) || null;
+  };
   const billed = () => {
     for (const b of bills) {
       const rest = b.parts.filter(t => !links.has(t.id));
       if (!rest.length) continue;
       const fits = docs.filter(d => {
-        const legs = slotsOf(d.ref);
-        if (!legs.some(s => !offGateway(s.mode) && timing(b.parts[0], s).same)) return false;
+        const legs = billSlots(d, b);
+        if (!legs) return false;
         const linked = b.parts.filter(t => links.has(t.id));
         if (linked.some(t => !links.get(t.id).parts.some(p => p.doc === d))) return false;
-        return near(sum(legs, 'value'), b.amount) && near(sum(docSlots(d), 'left'), sum(rest, 'amount'));
+        return near(sum(legs.filter(s => !s.used), 'left'), sum(rest, 'amount'));
       });
       if (fits.length !== 1) continue;
-      const doc = fits[0], s = docSlots(doc);
+      const doc = fits[0], s = billSlots(doc, b).filter(x => !x.used);
       rest.forEach((t, i) => accept(t, [{ doc, amount: t.amount, slots: i === 0 ? s : [] }], 'BILL',
         { proof: 'Bill + Date', notes: `Part of the ${b.amount} bill on ${doc.ref}: ${billText(b)}${s.length > 1 ? `. Recorded as ${s.map(x => `${x.value} ${x.mode}`.trim()).join(' + ')}` : ''}` }));
       return true;
