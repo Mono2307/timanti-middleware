@@ -5,6 +5,8 @@ const cors    = require('cors');
 const axios   = require('axios');
 const { config, flagOn } = require('./src/core/config');
 const { log } = require('./src/core/logger');
+const secretbox = require('./src/core/secretbox');
+const { hasAdminSecret } = require('./src/core/auth');
 const { getMetafieldType, updateDraftOrderMetafields, updateOrderMetafields } = require('./src/core/metafields');
 const { sendEmail, sendDepositEmail, withStoreCc } = require('./src/integrations/email');
 // Customer-facing voucher / exchange-note bodies use the v2 templates (2026-08-07 redesign).
@@ -531,10 +533,24 @@ async function handlePaymentCompletion(transaction, overrides = {}) {
 // ─────────────────────────────────────────
 
 app.get('/api/test-db', async (req, res) => {
-  const { data: stores }    = await supabase.from('stores').select('*');
+  // PUBLIC: only "is the database reachable" — the health check DEPLOY.md relies on.
+  // FULL READOUT: needs a signed request (x-timanti-signature, tools/sign-request.js) or the
+  // x-admin-secret header. Even then the Pine security tokens are NEVER returned, only whether each
+  // is set and whether it is encrypted (src/core/secretbox.js). Until 2026-12-26 this route returned
+  // every store row, tokens included, to anyone with the URL.
+  const { data: storeRows, error: dbError } = await supabase.from('stores').select('*');
+  const authorised = secretbox.hasAdminSignature(req) || (req.headers['x-admin-secret'] && hasAdminSecret(req));
+  if (!authorised) {
+    return res.status(dbError ? 503 : 200).json({
+      ok: !dbError, database: dbError ? `error: ${dbError.message}` : 'reachable',
+      detail: 'Send a signed request (tools/sign-request.js) for the full readout.',
+    });
+  }
+  const stores = (storeRows || []).map(({ security_token, ...rest }) => ({ ...rest, security_token: secretbox.describe(security_token) }));
   const { data: locations } = await supabase.from('locations').select('*');
   return res.json({
     stores, locations,
+    fieldEncryptionKey: secretbox.hasKey() ? 'SET' : 'not set',
     config: {
       autoPushToTerminal:     AUTO_PUSH_TO_TERMINAL,
       pinePaymentMode:        process.env.PINE_PAYMENT_MODE || 'integer',

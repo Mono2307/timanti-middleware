@@ -1,8 +1,10 @@
-# route inventory — 153 routes across 1 express app(s)
+# route inventory — 155 routes across 1 express app(s)
 # Regenerate: node tools/route-inventory.js --write
 # This file must not change during a pure move/refactor.
 
 GET    /api/adjustment-report
+POST   /api/admin/pine/decrypt-tokens
+POST   /api/admin/pine/encrypt-tokens
 GET    /api/audit-collection-figures
 POST   /api/audit-collection-figures
 POST   /api/backfill-draft-tags

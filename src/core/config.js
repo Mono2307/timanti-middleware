@@ -178,6 +178,15 @@ const config = {
   adminApiSecret:  process.env.ADMIN_API_SECRET,
 
   /**
+   * Field encryption (src/core/secretbox.js). FIELD_ENCRYPTION_KEY: 32 random bytes as 64 hex chars
+   * (or base64). Encrypts the Pine terminal security tokens in `stores`. Unset = plain-text rows
+   * keep working exactly as before; encrypted rows need it. Never rotate it without decrypting first.
+   */
+  secrets: {
+    fieldKey: process.env.FIELD_ENCRYPTION_KEY,
+  },
+
+  /**
    * Narrow secret for the two endpoints a Google Sheet calls directly (/api/serial/manual-mint and
    * /api/serial/manual-void, which number hand-raised challans and B2B invoices).
    *

@@ -41,6 +41,7 @@ const axios = require('axios');
 
 const { config }   = require('../../core/config');
 const { supabase } = require('../../core/supabase');
+const secretbox    = require('../../core/secretbox');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -119,9 +120,22 @@ function extractPineTransactionData(transactionDataArray) {
   };
 }
 
-/** Security token is per-store, falling back to the account-wide one. */
+/**
+ * Security token is per-store, falling back to the account-wide one.
+ *
+ * The stored value may be encrypted at rest (src/core/secretbox.js, 2026-12-26). decrypt() returns a
+ * plain-text value unchanged, so unencrypted rows behave exactly as before. If an encrypted row cannot
+ * be read (key missing or wrong) the account-wide token is used, as for a store with no token, and the
+ * failure is logged loudly — a payment push is never sent with ciphertext.
+ */
 function securityTokenFor(store) {
-  return store.security_token || config.pine.securityToken;
+  let own = store.security_token;
+  try { own = secretbox.decrypt(own); }
+  catch (e) {
+    console.error(`[pine] store ${store.id} security token could not be decrypted (${e.message}) — using the account-wide token`);
+    own = null;
+  }
+  return own || config.pine.securityToken;
 }
 
 // ─── Push ────────────────────────────────────────────────────────────────────
@@ -258,6 +272,36 @@ async function pollActiveTxns(ctx = {}) {
 
 function register(app, ctx = {}) {
   const { handlePaymentCompletion } = ctx;
+
+// Encrypt (or, to roll back, decrypt) the stores' Pine security tokens in place. Signed requests
+// only (x-timanti-signature, tools/sign-request.js) — no URL secret. Dry run unless ?apply=1.
+// Every value is round-tripped before it is written, so a row is never left unreadable.
+async function convertTokens(req, res, direction) {
+  if (!secretbox.hasAdminSignature(req)) return res.status(401).json({ ok: false, error: 'signed request required' });
+  if (!secretbox.hasKey()) return res.status(503).json({ ok: false, error: 'FIELD_ENCRYPTION_KEY is not set on this deployment' });
+  const apply = String(req.query.apply || '') === '1';
+  const { data: rows, error } = await supabase.from('stores').select('id, store_name, security_token');
+  if (error) return res.status(503).json({ ok: false, error: error.message });
+  const out = [];
+  for (const r of rows || []) {
+    const v = r.security_token;
+    const enc = secretbox.isEncrypted(v);
+    if (!v || (direction === 'encrypt' ? enc : !enc)) { out.push({ id: r.id, store: r.store_name, action: 'skip', now: secretbox.describe(v) }); continue; }
+    try {
+      const next = direction === 'encrypt' ? secretbox.encrypt(v) : secretbox.decrypt(v);
+      const ok = direction === 'encrypt' ? secretbox.decrypt(next) === v : (typeof next === 'string' && next.length > 0 && !secretbox.isEncrypted(next));
+      if (!ok) throw new Error('round trip check failed — row left as it was');
+      if (apply) {
+        const { error: e } = await supabase.from('stores').update({ security_token: next }).eq('id', r.id);
+        if (e) throw new Error(e.message);
+      }
+      out.push({ id: r.id, store: r.store_name, action: apply ? direction + 'ed' : 'would ' + direction });
+    } catch (e) { out.push({ id: r.id, store: r.store_name, action: 'error', error: e.message }); }
+  }
+  return res.json({ ok: !out.some(o => o.action === 'error'), applied: apply, stores: out });
+}
+app.post('/api/admin/pine/encrypt-tokens', (req, res) => convertTokens(req, res, 'encrypt').catch(e => res.status(500).json({ ok: false, error: e.message })));
+app.post('/api/admin/pine/decrypt-tokens', (req, res) => convertTokens(req, res, 'decrypt').catch(e => res.status(500).json({ ok: false, error: e.message })));
 
 app.post('/api/push-to-terminal', async (req, res) => {
   const { draftOrderId, draftOrderName, amountInRupees, locationId, terminalTag,
