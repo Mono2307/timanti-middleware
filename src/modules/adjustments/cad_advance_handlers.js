@@ -32,6 +32,7 @@
 const { config } = require('../../core/config');
 const creditInstruments = require('./credit_instruments');
 const { readInstallments, sumInstallments, installmentLegPatch } = require('../payments/installments');
+const { readRefunds, sumRefunds } = require('../payments/refunds');
 const {
   CAD_ADVANCE_MODE, CAD_ADVANCE_DAYS, isCadAdvanceLine, hasCadAdvanceLine,
   hasProductLineBesidesCad, cadAdvanceLineTotal, cadLedgerKey,
@@ -642,7 +643,41 @@ function createCadAdvanceHandlers(deps) {
     });
   }
 
+  // The same, once the advance has become an ORDER. handleAdvanceRefund only ever sees drafts, so an
+  // advance refunded after conversion stayed 'open' and could still be spent (#1086, 2026-12). Staff may
+  // have used our refund fields or only Shopify's Refund button, so either figure counts.
+  async function handleOrderAdvanceRefund(order) {
+    if (!order || !hasCadAdvanceLine(order)) return;
+    const shopify = (order.refunds || []).flatMap(r => r.transactions || [])
+      .filter(t => t.kind === 'refund' && t.status === 'success').reduce((n, t) => n + (parseFloat(t.amount) || 0), 0);
+    if (!(shopify > 0) && !/sync-refund/i.test(order.tags || '')) return;
+    return singleFlight(`order-refund:${order.id}`, 'order refund', async () => {
+      try {
+        const token = await getShopifyToken();
+        const { data } = await axios.get(`${storeUrl}/admin/api/2024-01/orders/${order.id}/metafields.json`,
+          { headers: { 'X-Shopify-Access-Token': token }, timeout: 10000 });
+        const mf = {};
+        for (const m of (data.metafields || [])) if (m.namespace === 'custom') mf[m.key] = m.value;
+        if (!['open', 'applied'].includes(mf.advance_status)) return;
+        const advance = parseFloat(mf.advance || 0) || 0;
+        const refunded = Math.max(shopify, sumRefunds(readRefunds(mf)));
+        if (!(advance > 0) || !(refunded > 0)) return;
+        if (refunded + 0.5 < advance) {
+          console.log(`[cad-advance] ${order.name}: Rs${refunded.toFixed(2)} refunded against an advance of Rs${advance.toFixed(2)}, partial, left ${mf.advance_status}`);
+          return;
+        }
+        await updateOrderMetafields(String(order.id), { advance_status: 'refunded' }, token);
+        await creditInstruments.closeInstrument(supabase, {
+          instrumentType: 'cad_advance', serialCode: cadLedgerKey(order.name), status: 'refunded', refundMode: mf.refund_1_mode || null,
+        });
+        console.log(`[cad-advance] ${order.name}: advance Rs${advance.toFixed(2)} refunded, closed`);
+        await logAdvanceEvent({ event: 'refunded', ref: order.name, value: advance });
+      } catch (e) { console.error(`[cad-advance] refund close failed for order ${order.name}: ${e.message}`); }
+    });
+  }
+
   return {
+    handleOrderAdvanceRefund,
     handleAdvanceCapture, handleAdvanceLineRemoval, handleAdvanceRedeem, handleAdvanceConversion,
     handleAdvanceDraftDeleted, handleAdvanceRefund,
   };

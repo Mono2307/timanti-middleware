@@ -586,92 +586,68 @@ function buildRefundConfirmationHtml({ orderName, item, refundMethod, refundAmou
     + foot();
 }
 
-// ── draft-order refund ────────────────────────────────────────────────────────
+// ── our own refund email (draft refunds, and the Partial refund action on orders) ────────────────
 //
-// A deposit taken on a DRAFT going back to the customer. Shopify sends nothing here — a draft has no
-// refund object — so this is the only notification the customer ever gets for that money.
+// Follows Shopify's refund notification (templates/refund-confirmation.liquid): same heading, opening
+// line, item rows and 4-week line, so a customer never sees two different refund emails. Founder,
+// 2026-12-26: the amount box is quiet grey and black, there is never a "balance due", and the pieces
+// sit on the left. "Items returned" is "Refund for" here because nothing was returned.
 //
-// Deliberately mimics templates/refund-confirmation.liquid (the Shopify notification that fires for
-// an ORDER refund) so the two read as one family: the same black amount callout with the orange
-// figure, and the same refund-timeline box. A customer who has seen one should recognise the other.
-//
-// Two things from that template are deliberately NOT carried over. Its heading is "Your return is
-// confirmed" and its body is an "Items returned" table built from refund_line_items — both are wrong
-// here, because nothing was returned. A deposit came back. The item table is replaced with the
-// payment position, which is what the customer actually needs to know: what they had paid, what has
-// gone back, and whether anything is still due.
-//
-// Sent ONLY when staff press the button in the Metafield Manager. A refund recorded because the
-// order value contracted, where the customer immediately settles a new balance, should not tell them
-// their money is on its way — see refund_handlers.js.
+// For a draft this is the only notice the customer gets, and it is sent ONLY when staff press the
+// button: see refund_handlers.js.
 
-// The Shopify template's .refund-amount-box, inlined. Email clients strip <style> unpredictably, and
-// the rest of this file is inline-styled for the same reason.
+const REFUND_MODE_LABEL = { card: 'Card', upi: 'UPI', 'bank transfer': 'Bank transfer', online_link: 'Online payment', cash: 'Cash', pos: 'Card machine' };
+const refundModeText = (m) => String(m || '').split(' / ').filter(Boolean).map(x => REFUND_MODE_LABEL[x.toLowerCase()] || x).join(' / ');
+// Paise in full or not at all: "1,73,632.90", never "1,73,632.9".
+const refundMoney = (n) => { const v = Math.round((Number(n) || 0) * 100) / 100; return 'INR ' + v.toLocaleString('en-IN', { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 }); };
+
 function refundAmountBox({ amount, method }) {
   return `
-    <table align="center" cellpadding="0" cellspacing="0" border="0" style="margin:20px auto; max-width:320px; width:100%;">
-      <tr><td align="center" style="background:#000000; border-radius:6px; padding:18px 24px;">
-        <p style="color:#aaaaaa; font-size:13px; margin:0 0 6px;">Refund amount</p>
-        <div style="color:#fc7d27; font-size:28px; font-weight:600; line-height:1.2;">${esc(money(amount))}</div>
-        ${method ? `<div style="color:#cccccc; font-size:12px; margin-top:6px;">${esc(method)}</div>` : ''}
+    <table align="center" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto 20px; max-width:320px; width:100%;">
+      <tr><td align="center" style="background:#f6f6f6; border-radius:6px; padding:14px 20px;">
+        <p style="color:#666666; font-size:13px; margin:0 0 4px;">Refund amount</p>
+        <div style="color:#111111; font-size:18px; font-weight:600; line-height:1.3;">${esc(refundMoney(amount))}</div>
+        ${method ? `<div style="color:#666666; font-size:12px; margin-top:4px;">${esc(method)}</div>` : ''}
       </td></tr>
     </table>`;
 }
 
-// The Shopify template's .timanti-info-box. Copy reproduced verbatim — these are the timelines the
-// store already commits to in writing, and two different answers to "when will I see it" is worse
-// than either answer on its own.
-function refundTimelineBox() {
+// The Shopify notification's item row, with the amount for that piece on the right.
+function refundItemRow({ title, variant, imageUrl, amount }) {
   return `
-    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0;">
-      <tr><td style="background:#f7f7f7; border-radius:6px; padding:16px 20px; text-align:left;">
-        <h4 style="font-family:'Helvetica Neue', Arial, sans-serif; font-size:14px; font-weight:600; color:#000000; margin:0 0 12px;">Refund Timeline</h4>
-        <p style="font-size:14px; color:#000000; line-height:1.7;"><strong style="color:#000000; font-weight:600;">UPI / Net Banking:</strong> 3&ndash;5 business days</p>
-        <p style="font-size:14px; color:#000000; line-height:1.7;"><strong style="color:#000000; font-weight:600;">Credit / Debit Card:</strong> 5&ndash;7 business days</p>
-        <p style="font-size:14px; color:#000000; line-height:1.7;"><strong style="color:#000000; font-weight:600;">EMI / Wallet:</strong> 7&ndash;10 business days</p>
-        <p style="margin-top:10px; font-size:13px; color:#666666; line-height:1.5;">Timelines depend on your bank. If you have questions, reply to this email or WhatsApp us.</p>
-      </td></tr>
-    </table>`;
+    <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+      <td valign="top" align="left">${itemRow({ title, variant, imageUrl })}</td>
+      <td width="110" valign="top" align="right" style="padding:12px 0; border-bottom:1px solid #f0f0f0; font-size:15px; color:#111111; font-weight:500; white-space:nowrap;">${esc(refundMoney(amount))}</td>
+    </tr></table>`;
 }
 
-// `items` (optional): [{ title, amount }] — which pieces this refund was for. Sent by the Partial
-// refund action on an ORDER (src/modules/payments/partial_refund.js), where nothing was returned but
-// the money is tied to specific pieces. Draft refunds pass none and print exactly as before.
+// `items` (optional): [{ title, variant, imageUrl, amount }], the pieces this refund was for.
 // `reference` (optional): the gateway / UTR reference the customer can quote to their bank.
 function buildDraftRefundHtml({
   draftRef, customerName, refundAmount, refundMode,
-  amountPaid, amountRefunded, amountPending, isFullRefund,
+  amountPaid, amountRefunded, isFullRefund,
   items = null, reference = '',
 }) {
-  const body = isFullRefund
-    ? `Hi <strong>${esc(customerName || 'there')}</strong>, we&rsquo;ve returned your payment in full. Nothing further is due, and your order will not proceed.`
-    : `Hi <strong>${esc(customerName || 'there')}</strong>, part of your payment has been returned. The rest of your order is unaffected and continues as planned.`;
-
-  const rows = [
-    { label: 'Amount paid',   value: money(amountPaid) },
-    { label: 'Refunded',      value: money(amountRefunded), tone: 'refund' },
-  ];
-  // Only claim a balance when one is actually outstanding. Printing "Balance due INR 0" under a
-  // refund reads as a demand, and on a full refund it is simply false — nothing is due.
-  if (!isFullRefund && amountPending > 0) {
-    rows.push({ label: 'Balance due', value: money(amountPending), total: true, tone: 'due' });
-  }
+  // Money sent by transfer or handed over did not go back the way it came.
+  const other = /bank|cash/i.test(refundMode || '');
+  const body = `Hi <strong>${esc(customerName || 'there')}</strong>, your refund has been processed${other ? '' : ' to your original payment method'}. `
+    + (isFullRefund ? 'Your payment has been returned in full, and your order will not proceed.' : 'The rest of your order is unaffected.');
 
   return head()
     + contentBlock({
-        ref: draftRef,
-        heading: 'Your refund is on its way',
+        ref: `Order ${draftRef}`,
+        heading: 'Refund request confirmation',
         body,
         storeLinkHtml: storeLink('Visit our online store', SITE_URL),
       })
     + section(
-        refundAmountBox({ amount: refundAmount, method: [refundMode, reference && `Ref ${reference}`].filter(Boolean).join(' · ') })
-        + (items && items.length
-          ? h3('Refund for') + summary(items.map(i => ({ label: i.title, value: money(i.amount), tone: 'refund' })))
-          : '')
-        + refundTimelineBox()
-        + h3('Payment summary')
-        + summary(rows)
+        refundAmountBox({ amount: refundAmount, method: [refundModeText(refundMode), reference && `Ref ${reference}`].filter(Boolean).join(' · ') })
+        + (items && items.length ? h3('Refund for') + items.map(refundItemRow).join('') : '')
+        + summary([
+            { label: 'Amount paid', value: refundMoney(amountPaid) },
+            { label: 'Refunded',    value: refundMoney(amountRefunded), tone: 'refund' },
+          ])
+        + note('It can take up to 4 weeks for the refund to reflect in your bank account.')
       )
     + standardFooter()
     + foot();

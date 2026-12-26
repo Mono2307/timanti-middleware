@@ -2989,7 +2989,7 @@ async function recomputeCollection(draftOrderId, { total_price } = {}) {
 // a draft, and Path A has to remove the CAD Advance line.
 const {
   handleAdvanceCapture, handleAdvanceLineRemoval, handleAdvanceRedeem, handleAdvanceConversion,
-  handleAdvanceDraftDeleted, handleAdvanceRefund,
+  handleAdvanceDraftDeleted, handleAdvanceRefund, handleOrderAdvanceRefund,
 } = require('./src/modules/adjustments/cad_advance_handlers').createCadAdvanceHandlers({
   axios, storeUrl: process.env.SHOPIFY_STORE_URL, supabase, getShopifyToken,
   updateDraftOrderMetafields, updateOrderMetafields, gqlSetDraftLineItems,
@@ -5289,7 +5289,7 @@ const ctx = {
   handleDraftDeletedRefunds,
   // Same hook, for CAD advances: a deleted draft closes the advance as 'deleted' so it stops
   // counting as outstanding while the record of the money survives.
-  handleAdvanceDraftDeleted,
+  handleAdvanceDraftDeleted, handleOrderAdvanceRefund,
   // ...and the orders/* branch, which is the only webhook this app receives for orders. Refunds can
   // be recorded on a converted order as well as a draft, and the panel adds the same trigger tags
   // there, so they have to be consumed on that side too. Bound to the order resource here so the

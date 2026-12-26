@@ -122,6 +122,22 @@ function register(app, ctx) {
     return { order, mf };
   }
 
+  // Title, option and photo as Shopify's own refund email shows them. A photo that cannot be read is left out.
+  async function emailItems(order, lines) {
+    return Promise.all(lines.map(async (l) => {
+      const li = (order.line_items || []).find(x => String(x.id) === String(l.line_item_id)) || {};
+      let imageUrl = '';
+      try {
+        if (li.product_id) {
+          const { product } = await getJson(`products/${li.product_id}.json?fields=id,image,images`);
+          const own = (product?.images || []).find(i => (i.variant_ids || []).includes(li.variant_id));
+          imageUrl = (own || product?.image || {}).src || '';
+        }
+      } catch (e) { log.warn('partial-refund', `photo for ${l.title}: ${e.message}`); }
+      return { title: li.title || l.title, variant: li.variant_title || '', imageUrl, amount: l.amount };
+    }));
+  }
+
   app.get('/api/partial-refund/:orderId', requireStaffSession, async (req, res) => {
     const id = numericId(req.params.orderId);
     if (!id) return res.status(400).json({ ok: false, error: 'order id required' });
@@ -201,15 +217,13 @@ function register(app, ctx) {
           try {
             const fresh = await readOrder(id);
             const pos = paidPosition(fresh.order, fresh.mf);
-            const collectionBase = parseFloat(fresh.mf.amount_to_be_collected) || parseFloat(fresh.order.total_price) || 0;
             const html = templates().buildDraftRefundHtml({
               draftRef: order.name,
               customerName: order.billing_address?.first_name || order.customer?.first_name || 'there',
               refundAmount: v.total, refundMode: v.mode, reference: v.ref,
               amountPaid: pos.paid, amountRefunded: pos.refunded,
-              amountPending: Math.max(0, round2(collectionBase - (pos.paid - pos.refunded))),
               isFullRefund: false,
-              items: v.lines.map(l => ({ title: l.title, amount: l.amount })),
+              items: await emailItems(fresh.order, v.lines),
             });
             await email().sendEmail({
               to: order.email,

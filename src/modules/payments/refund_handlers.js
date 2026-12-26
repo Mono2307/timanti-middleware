@@ -333,7 +333,6 @@ function createRefundHandlers(deps) {
         refundMode:    modes.join(' / '),
         amountPaid,
         amountRefunded,
-        amountPending: Math.max(0, st.amountPending),
         isFullRefund:  st.isUnpaid,
       });
 

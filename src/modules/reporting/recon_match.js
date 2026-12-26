@@ -27,6 +27,7 @@
  *   MULTI_DOC     one payment covering instalments on two documents of the same customer
  *   SPLIT         several payments recorded as one instalment
  *   TYPO          the recorded figure has two digits swapped (always CHECK: Shopify needs correcting)
+ *   CARRIED       paid on a draft that was dropped, and recorded again on the order that replaced it
  *   BALANCE       equals what is still owed, though Shopify records something else (always CHECK)
  *   ONLY_FIT      the only instalment it could be, without proof (always CHECK)
  */
@@ -297,6 +298,33 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
     }
   };
 
+  // One sum recorded twice: on a draft that was dropped, and on the order that replaced it. Same
+  // customer, same figure, same mode, the draft raised first, and only one such draft.
+  const raised = (d) => d.draftDate || d.date;
+  const twinOf = (s) => {
+    if (s.doc.type !== 'order' || s.legacy || offGateway(s.mode) || !customerKey(s.doc)) return null;
+    const hits = slots.filter(o => o.doc.type === 'draft' && !o.legacy && near(o.value, s.value) && o.mode === s.mode
+      && customerKey(o.doc) === customerKey(s.doc) && raised(o.doc) && raised(s.doc) && raised(o.doc) <= raised(s.doc));
+    return hits.length === 1 ? hits[0] : null;
+  };
+  // The order keeps the money, but only if it has none of its own: two real payments stay two.
+  const carry = () => {
+    for (const s of slots.filter(x => !x.used)) {
+      const o = twinOf(s);
+      if (!o) continue;
+      if (!o.used) { s.twin = o; o.movedTo = s; continue; }
+      const mine = txns.filter(t => { const l = links.get(t.id); return l && l.method !== 'MANUAL' && l.parts.length === 1 && l.parts[0].doc === o.doc; });
+      if (!mine.length || !near(sum(mine, 'amount'), s.value)) continue;
+      mine.forEach((t, i) => {
+        const l = links.get(t.id);
+        l.notes = `Paid on draft ${o.doc.ref}, which was dropped; the same ${s.value} is recorded on ${s.doc.ref}, so it belongs there. ${l.notes}`;
+        l.parts = [{ doc: s.doc, amount: t.amount, slots: i === 0 ? [s] : [] }]; l.method = 'CARRIED'; l.check = true;
+      });
+      s.used = true; s.left = 0;
+      received.set(s.doc.ref, r2((received.get(s.doc.ref) || 0) + s.value)); received.set(o.doc.ref, 0);
+    }
+  };
+
   const docSlots = (doc) => slotsOf(doc.ref).filter(s => !s.used);
   const sum = (a, k) => r2(a.reduce((n, x) => n + x[k], 0));
 
@@ -366,16 +394,18 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
       const fits = [2, 3].flatMap(k => combos(pool, k)).filter(c => near(sum(c, 'amount'), s.left));
       if (fits.length !== 1) continue;
       const c = fits[0], total = sum(c, 'amount'), who = c.map(t => payerProof(t, s.doc, known));
-      if (free().some(o => o.doc !== s.doc && near(o.left, total) && c.every(t => timing(t, o).possible))) continue;
+      if (free().some(o => o.doc !== s.doc && o !== twinOf(s) && twinOf(o) !== s && near(o.left, total) && c.every(t => timing(t, o).possible))) continue;
       const all = who.every(Boolean), w = c.map(t => timing(t, s));
       const paise = hasPaise(total) && near(total, s.left, 0.011) && who.some(Boolean);
       const dated = c.length === 2 && total % 5000 !== 0 && !c.some(t => modeFits(t, s.mode) === false)
         && (s.date ? w.every(x => x.same) : (w[0].atStart && w[1].atEnd) || (w[1].atStart && w[0].atEnd));
       const sure = all || paise || dated;
+      // Two payment links on the slot's own day. A round total is still a person's to confirm.
+      const links2 = c.length === 2 && c.every(t => t.source === 'GoKwik' && modeFits(t, s.mode)) && w.every(x => x.same);
       if (proven !== sure) continue;
       // Not everyone named: only two parts making a figure that is not round, and either one of them is
       // the customer's or both are in the recorded mode.
-      if (!sure && (c.length > 2 || total % 5000 === 0 || (!who.some(Boolean) && c.some(t => modeFits(t, s.mode) === false)))) continue;
+      if (!sure && !links2 && (c.length > 2 || total % 5000 === 0 || (!who.some(Boolean) && c.some(t => modeFits(t, s.mode) === false)))) continue;
       c.forEach((t, i) => accept(t, [{ doc: s.doc, amount: t.amount, slots: i === 0 ? [s] : [] }], 'SPLIT', { proof: [(all || paise) && 'Payer', dated && 'Date', paise && 'Paise'].filter(Boolean).join(' + '), check: !sure,
         notes: [`Part ${i + 1} of ${c.length}: ${c.map(x => x.amount).join(' + ')} = ${name(s)} (${s.value})`, who[i], w[i].txt, paise && 'the sum agrees to the paisa', !sure && 'nothing names the payer on every part'].filter(Boolean).join('; ') }));
       return true;
@@ -442,6 +472,7 @@ function matchAll({ txns, refunds = [], docs, overrides = {}, attempts = [] }) {
 
   singles();
   while (billed() || grouped() || multi() || split(true) || balance() || typo() || split(false) || onlyFit()) singles();
+  carry();
   for (const b of bills) for (const t of b.parts) {
     const l = links.get(t.id);
     if (l && !['BILL', 'TYPO', 'MANUAL'].includes(l.method) && l.parts.length === 1 && b.parts.every(o => links.get(o.id) && links.get(o.id).parts.some(p => p.doc === l.parts[0].doc))) {

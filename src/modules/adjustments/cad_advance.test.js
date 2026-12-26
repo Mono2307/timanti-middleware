@@ -380,6 +380,26 @@ at('stays silent when there is nothing to report', async () => {
   assert.strictEqual(res.reason, 'nothing to report');
 });
 
+at('an advance refunded after it became an order is closed; a partial refund or a spent one is not', async () => {
+  const { createCadAdvanceHandlers } = require('./cad_advance_handlers');
+  const run = async (mf, amount) => {
+    const wrote = [];
+    const chain = { update: () => chain, eq: () => chain, in: () => chain, select: async () => ({ data: [{ id: 1 }], error: null }), insert: async () => ({ error: null }) };
+    const h = createCadAdvanceHandlers({
+      axios: { get: async () => ({ data: { metafields: Object.entries(mf).map(([key, value]) => ({ namespace: 'custom', key, value })) } }), post: async () => ({ data: {} }) },
+      storeUrl: 'https://x.invalid', supabase: { from: () => chain }, getShopifyToken: async () => 't',
+      updateOrderMetafields: async (id, p) => { wrote.push(p); }, updateDraftOrderMetafields: async () => {}, gqlSetDraftLineItems: async () => {},
+    });
+    await h.handleOrderAdvanceRefund({ id: 5, name: '#5', tags: '', line_items: [{ title: 'CAD advance', price: '5000' }],
+      refunds: amount ? [{ transactions: [{ kind: 'refund', status: 'success', amount: String(amount) }] }] : [] });
+    return wrote;
+  };
+  assert.deepStrictEqual(await run({ advance_status: 'open', advance: '5000' }, 5000), [{ advance_status: 'refunded' }]);
+  assert.deepStrictEqual(await run({ advance_status: 'open', advance: '5000' }, 2000), []);
+  assert.deepStrictEqual(await run({ advance_status: 'redeemed', advance: '5000' }, 5000), []);
+  assert.deepStrictEqual(await run({ advance_status: 'open', advance: '5000' }, 0), []);
+});
+
 (async () => {
   for (const entry of queue) {
     if (entry[0] === 'heading') { console.log(entry[1]); continue; }

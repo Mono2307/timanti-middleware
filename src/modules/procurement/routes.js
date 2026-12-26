@@ -69,7 +69,7 @@ const PO_DEPS = () => ({
 
 function register(app, ctx) {
   const { handleRecalculatePriceTag, gqlSetDraftLineItems, handleDraftDeletedRefunds, handleAdvanceDraftDeleted,
-          handleOrderRefundSync, handleOrderRefundEmail, applyPaymentTagsToOrder, recomputeCollection } = ctx;
+          handleOrderAdvanceRefund, handleOrderRefundSync, handleOrderRefundEmail, applyPaymentTagsToOrder, recomputeCollection } = ctx;
 
 
 app.post('/api/po-webhook', async (req, res) => {
@@ -125,6 +125,10 @@ app.post('/api/po-webhook', async (req, res) => {
     // own tag, so an unrelated orders/updated (the great majority) costs one early return.
     //
     // Isolated from the sheet sync above and from each other: neither may take the other down.
+    if (handleOrderAdvanceRefund) {
+      handleOrderAdvanceRefund(req.body)
+        .catch(e => console.error('[cad-advance] order refund on webhook:', e.message));
+    }
     if (handleOrderRefundSync) {
       handleOrderRefundSync(req.body)
         .catch(e => console.error('[refunds] order sync on webhook:', e.message));

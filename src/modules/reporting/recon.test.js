@@ -52,6 +52,34 @@ t('a payment long before the draft existed is not its advance', () => {
   const p = pay(25000, '2029-11-01');
   assert.strictEqual(run([p], [doc('#1', [[25000, 'upi']])]).ref(p), 'UNLINKED');
 });
+const dropped = (o = {}) => [doc('#D1', [[55000, 'online_link']], { type: 'draft', date: D('2030-01-22'), draftDate: D('2030-01-22'), ...o }),
+  doc('#9', [[55000, 'online_link', '2030-06-10'], [7710, 'upi']], { date: D('2030-04-04'), draftDate: D('2030-03-29') })];
+const link = (amount, date, o = {}) => pay(amount, date, { source: 'GoKwik', ...o });
+t('money paid on a dropped draft goes to the order that replaced it, to be confirmed once', () => {
+  for (const ref of ['', '#D1']) {
+    const a = link(30000, '2030-01-22', { ref }), b = link(25000, '2030-01-22', { ref });
+    const r = run([a, b], dropped());
+    assert.deepStrictEqual([a, b].map(r.ref), ['#9', '#9']);
+    assert.ok([a, b].every(x => r.how(x) === 'CARRIED' && r.links.get(x.id).check));
+    assert.deepStrictEqual(r.openSlots.map(s => s.value), [7710]);
+  }
+});
+t('a draft and an order each paid for keep their own payment', () => {
+  const a = link(55000, '2030-01-22'), b = link(55000, '2030-06-10');
+  const r = run([a, b], dropped());
+  assert.deepStrictEqual([a, b].map(r.ref), ['#D1', '#9']);
+});
+t('another customer, or another mode, is not the same money', () => {
+  for (const o of [{ customer: 'Ravi Rao' }, { legs: [{ slot: 1, value: 55000, mode: 'cash', date: null }] }]) {
+    const a = link(55000, '2030-01-22', { ref: '#D1' });
+    assert.strictEqual(run([a], dropped(o)).ref(a), '#D1');
+  }
+});
+t('with no payment found, the order says which draft to look at and the draft is not listed too', () => {
+  const s = run([], dropped()).openSlots;
+  assert.strictEqual(s.find(x => x.doc.ref === '#9' && x.value === 55000).twin.doc.ref, '#D1');
+  assert.ok(s.find(x => x.doc.ref === '#D1').movedTo);
+});
 t('cash instalments are never expected from a gateway', () => {
   const p = pay(20000, '2030-03-02');
   assert.strictEqual(run([p], [doc('#1', [[20000, 'cash']])]).ref(p), 'UNLINKED');

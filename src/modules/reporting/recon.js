@@ -501,7 +501,7 @@ function paymentRow(t, link, suggestion) {
 const REFUND_STATUS = {
   MATCHED: 'Matched', UNRECORDED: 'Not recorded in Shopify', NOT_SEEN: 'Recorded, not seen in gateway',
   PENDING: 'Recorded, settlement file not in yet', OUTSIDE: 'Paid back outside the gateway', TEST: 'Test order',
-  SHOPIFY_ONLY: 'Only in Shopify: record it with Partial refund',
+  SHOPIFY_ONLY: 'Only in Shopify: no method or reference recorded',
 };
 
 function refundRows(refundLinks, { lastSettled, ignored, instruments }) {
@@ -579,13 +579,13 @@ const monthOf = (d) => (d ? fmtDate(d).slice(0, 7) : '');
 function missingPayments(slots, txns) {
   const have = { 'Pine Labs': new Set(), GoKwik: new Set() };
   for (const t of txns) have[t.source].add(monthOf(t.date));
-  return slots.filter(s => !offGateway(s.mode) && !s.doc.archived && s.mode && s.left > 2).map(s => {
+  return slots.filter(s => !s.movedTo && !offGateway(s.mode) && !s.doc.archived && s.mode && s.left > 2).map(s => {
     const src = /online|kwik/i.test(s.mode) ? 'GoKwik' : 'Pine Labs';
     const when = s.date || s.doc.draftDate || s.doc.date;
     return { s, src, when };
   }).filter(x => x.when && have[x.src].has(monthOf(x.when)))
     .map(({ s, src, when }) => ({ Check: 'Recorded, no payment found', Ref: s.doc.ref, Customer: s.doc.customer, Date: fmtDate(when), Amount: f2(s.left),
-      Detail: `${s.legacy ? 'Amount paid' : `Instalment ${s.slot}`} (${s.mode}) has no ${src} payment` }));
+      Detail: `${s.legacy ? 'Amount paid' : `Instalment ${s.slot}`} (${s.mode}) has no ${src} payment${s.twin ? `. The same ${s.value} is on draft ${s.twin.doc.ref} of ${fmtDate(s.twin.doc.draftDate || s.twin.doc.date)}: add that month's ${src} files` : ''}` }));
 }
 
 // Which of the four files each month folder holds. Names arrive as "2026-11/All transactions….csv".
