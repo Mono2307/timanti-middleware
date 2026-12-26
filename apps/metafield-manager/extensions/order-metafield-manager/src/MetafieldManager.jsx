@@ -216,10 +216,10 @@ const FIELD_CONFIG = {
   voucher_code: { section: "Adjustments", label: "Voucher Applied", editable: false, applies: "both" },
   voucher_value: { section: "Adjustments", label: "Voucher Value (auto from Apply; override optional)", editable: true, applies: "both" },
   advance: { section: "Adjustments", label: "Design Advance (auto from reference; override optional)", editable: true, applies: "both" },
-  // Read-only since the Redeem a Design Advance panel took it over: one metafield with two boxes
-  // writing it on the same screen is a race staff would lose — type into one, save, and the other
-  // one's stale value goes over the top. The panel is the input; this row is what it did. It reads
-  // blank most of the time because the middleware clears the reference once it has acted on it.
+  // Not part of the Save form (editable:false): one metafield written by both Save and the redeem
+  // button is a race staff would lose. On a DRAFT the row renders as its own box + Redeem button
+  // (renderAdvanceRefInline → applyAdvance), sharing its input with the Redeem a Design Advance panel.
+  // It reads blank most of the time because the middleware clears the reference once it has acted.
   advance_ref: { section: "Adjustments", label: "Advance Ref — order # being redeemed", editable: false, applies: "both" },
   advance_status: { section: "Adjustments", label: "Advance Status", editable: false, applies: "both" },
   redeemed_against: { section: "Adjustments", label: "Advance Redeemed Against", editable: false, applies: "both" },
@@ -1711,6 +1711,30 @@ export default function MetafieldManager({ surface = "block" } = {}) {
     );
   };
 
+  // The Advance Ref row in the Adjustments field list, as an input (drafts only). Founder: staff type
+  // the order number in the field itself and the Design Advance fills in.
+  const renderAdvanceRefInline = (field) => (
+    <s-stack key={field.key} direction="block" gap="small-200">
+      <s-stack direction="inline" gap="base" alignItems="end">
+        <s-text-field
+          label={`${field.label} (type it, then Redeem)`}
+          value={advRef}
+          placeholder={values.advance_ref || "e.g. 1042"}
+          disabled={Boolean(advBusy)}
+          onChange={(e) => setAdvRef(e.target.value ?? "")}
+        />
+        <s-button
+          onClick={applyAdvance}
+          loading={Boolean(advBusy)}
+          disabled={Boolean(!advRef.trim() || advBusy)}
+        >
+          Redeem
+        </s-button>
+      </s-stack>
+      {advNote ? <s-text>{advNote}</s-text> : null}
+    </s-stack>
+  );
+
   const renderAdvanceApply = () => (
     <s-section heading="Redeem a Design Advance">
       <s-stack direction="block" gap="base">
@@ -2192,6 +2216,12 @@ export default function MetafieldManager({ surface = "block" } = {}) {
         <s-section key={section.title} heading={section.title}>
           <s-stack direction="block" gap="base">
             {section.fields.map((field) => {
+              // Advance Ref is typed right here on a draft. The row stays out of the Save form (that
+              // was the race that made it read-only); its box and button drive the same
+              // applyAdvance() as the Redeem a Design Advance panel, sharing one input.
+              if (field.key === "advance_ref" && creditsAllowed && ctx.scope === "draft") {
+                return renderAdvanceRefInline(field);
+              }
               if (!field.editable) {
                 // "Voucher Applied" / "Exchange Note Applied" carry a ✕ once the document actually
                 // holds one. Gated on the paired VALUE as well as the code, so a legacy or manually
