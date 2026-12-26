@@ -501,7 +501,7 @@ function paymentRow(t, link, suggestion) {
 const REFUND_STATUS = {
   MATCHED: 'Matched', UNRECORDED: 'Not recorded in Shopify', NOT_SEEN: 'Recorded, not seen in gateway',
   PENDING: 'Recorded, settlement file not in yet', OUTSIDE: 'Paid back outside the gateway', TEST: 'Test order',
-  SHOPIFY_ONLY: 'Only in Shopify: no method or reference recorded',
+  SHOPIFY_ONLY: 'Only in Shopify: record it with Partial refund',
 };
 
 function refundRows(refundLinks, { lastSettled, ignored, instruments }) {

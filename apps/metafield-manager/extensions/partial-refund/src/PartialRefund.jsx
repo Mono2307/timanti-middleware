@@ -9,6 +9,9 @@ import { useEffect, useState } from "preact/hooks";
 // and date, and save. The middleware (src/modules/payments/partial_refund.js) records our refund,
 // records it in Shopify with notify off and no items marked returned, and emails the customer a
 // refund note that lists the pieces. Nothing moves money.
+//
+// A refund made earlier with Shopify's Refund button is offered here too, to be recorded once: the
+// middleware sees Shopify already has it and does not add a second one.
 
 const MIDDLEWARE_BASE_URL = "https://timanti-middleware.fly.dev";
 
@@ -53,6 +56,13 @@ function PartialRefund() {
       const body = await middleware(`/api/partial-refund/${orderId}`);
       setS(body);
       setDate(body.today || "");
+      const old = body.unrecorded?.[0];
+      if (old) {
+        // Shopify knows the date, and sometimes the piece. Whatever it does not know, staff fill in.
+        setDate(old.date || body.today || "");
+        setNotify(false);
+        setAmounts(Object.fromEntries((old.items || []).filter((i) => body.lines.some((l) => l.id === i.line_item_id)).map((i) => [i.line_item_id, String(i.amount)])));
+      }
     } catch (e) {
       setError(e.message);
     } finally {
@@ -61,6 +71,10 @@ function PartialRefund() {
   }
   useEffect(() => { load(); }, []);
 
+  // The refund being recorded, if its total is one Shopify already has.
+  const typed = Object.values(amounts).reduce((t, a) => t + num(a), 0);
+  const old = (s?.unrecorded || []).find((r) => Math.abs(r.value - typed) <= 1);
+
   async function save() {
     setBusy(true);
     setError("");
@@ -68,7 +82,7 @@ function PartialRefund() {
       const lines = Object.entries(amounts).filter(([, a]) => num(a) > 0).map(([lineItemId, amount]) => ({ lineItemId, amount }));
       const body = await middleware(`/api/partial-refund/${orderId}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lines, mode, reference: reference.trim(), date, note: note.trim(), notify }),
+        body: JSON.stringify({ lines, mode, reference: reference.trim(), date, note: note.trim(), notify, existing: Boolean(old) }),
       });
       setResult(body);
     } catch (e) {
@@ -87,7 +101,7 @@ function PartialRefund() {
       <s-admin-action heading={heading}>
         <s-stack direction="block" gap="base">
           <s-banner tone={result.warning ? "warning" : "success"} heading={`Refund of ${inr(result.total)} saved`}>
-            {result.warning || `Recorded in our books and in Shopify${result.emailed ? ", and the customer has been emailed the refund note" : ""}.`}
+            {result.warning || `${result.existing ? "Recorded in our books; Shopify already had it" : "Recorded in our books and in Shopify"}${result.emailed ? ", and the customer has been emailed the refund note" : ""}.`}
           </s-banner>
           {result.lines.map((l) => <s-text>{l.title}: {inr(l.amount)}</s-text>)}
         </s-stack>
@@ -112,10 +126,10 @@ function PartialRefund() {
   if (!picked.length) missing.push("an amount against at least one piece");
   for (const l of picked) if (num(amounts[l.id]) > l.left + 0.5) missing.push(`${l.title}: at most ${inr(l.left)}`);
   if (total > s.left + 0.5) missing.push(`a total within the ${inr(s.left)} paid and not yet refunded`);
-  if (mode !== "cash" && !reference.trim()) missing.push("the gateway / UTR reference");
+  if (mode !== "cash" && !reference.trim() && !old) missing.push("the gateway / UTR reference");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) missing.push("the date (YYYY-MM-DD)");
 
-  const shopifyLine = s.shopifyRecord?.ok
+  const shopifyLine = old ? "Shopify already has this refund, so it is not added there again." : s.shopifyRecord?.ok
     ? "It is also recorded in Shopify as a refund (no items marked returned, Shopify's own email off)."
     : `It will NOT be recorded in Shopify: ${s.shopifyRecord?.why}.`;
 
@@ -147,7 +161,12 @@ function PartialRefund() {
         {s.slotsFull ? (
           <s-text color="subdued">This order already has two refunds; this one is added to the second.</s-text>
         ) : null}
-        {!s.shopifyRecord?.ok ? <s-banner tone="info">{shopifyLine}</s-banner> : null}
+        {s.unrecorded?.length ? (
+          <s-banner tone="info" heading="Refund in Shopify that is not in our records">
+            {s.unrecorded.map((r) => `${inr(r.value)} on ${r.date}`).join("; ")}. To record it, enter that amount against the piece it was for. It is not added to Shopify again.
+          </s-banner>
+        ) : null}
+        {!old && !s.shopifyRecord?.ok ? <s-banner tone="info">{shopifyLine}</s-banner> : null}
         <s-text type="strong">Amount per piece</s-text>
         {s.lines.map((l) => (
           <s-text-field label={`${l.title}${l.quantity > 1 ? ` × ${l.quantity}` : ""} — sold ${inr(l.value)}${l.refunded ? `, ${inr(l.refunded)} already back` : ""}`}
@@ -158,7 +177,7 @@ function PartialRefund() {
         <s-select label="Refund mode" value={mode} onChange={(e) => setMode(val(e))}>
           {(s.modes || []).map((m) => <s-option value={m}>{MODE_LABELS[m] || m}</s-option>)}
         </s-select>
-        <s-text-field label={mode === "cash" ? "Reference (optional)" : "Gateway / UTR reference"} value={reference}
+        <s-text-field label={mode === "cash" || old ? "Reference (optional)" : "Gateway / UTR reference"} value={reference}
           onInput={(e) => setReference(val(e))} />
         <s-text-field label="Date the money went back (YYYY-MM-DD)" value={date} onInput={(e) => setDate(val(e))} />
         <s-text-field label="Note (optional, internal)" value={note} onInput={(e) => setNote(val(e))} />

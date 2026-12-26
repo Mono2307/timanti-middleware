@@ -20,6 +20,10 @@
  *   4. the customer gets OUR refund email, with the pieces listed (and that ledger row is stamped
  *      emailed, so the Metafield Manager's refund-email button cannot send it twice).
  *
+ * AN OLD REFUND, made earlier with Shopify's Refund button, is recorded the same way: when the total
+ * equals a refund Shopify already has and our records do not, step 3 is skipped (it would be counted
+ * twice), the reference may be left empty, and the customer is emailed only if staff tick it.
+ *
  * NO MONEY MOVES HERE. Draft-converted orders sit on Shopify's manual gateway, so a refund
  * transaction is only a record. If an order's payment came through any other gateway, step 3 is
  * skipped, because a refund there could send money back for real; the staff screen says so.
@@ -29,6 +33,7 @@ const express = require('express');
 const { getJson, postJson } = require('../../core/shopify');
 const { updateOrderMetafields } = require('../../core/metafields');
 const { log } = require('../../core/logger');
+const { mergeRefunds } = require('../reporting/order_refunds');
 const { readRefunds, sumRefunds, refundLegPatch, refundLedgerKey, MAX_REFUNDS } = require('./refunds');
 
 // The refund-mode enum (custom.refund_N_mode shares the payment-mode choices, minus CAD advance).
@@ -71,8 +76,19 @@ function paidPosition(order, mf) {
   return { paid: round2(paid), refunded, left: round2(Math.max(0, paid - refunded)), legs };
 }
 
+/** Pure: refunds Shopify has that our records do not. Money only: a restock with nothing back is skipped. */
+function unrecordedShopifyRefunds(order, mf) {
+  const shopify = (order.refunds || []).map(r => ({
+    value: round2((r.transactions || []).filter(t => t.kind === 'refund' && t.status === 'success').reduce((n, t) => n + (parseFloat(t.amount) || 0), 0)),
+    date: String(r.processed_at || r.created_at || '').slice(0, 10), note: r.note || '',
+    items: (r.refund_line_items || []).map(i => ({ line_item_id: String(i.line_item_id), title: i.line_item?.title || '', amount: round2(i.subtotal) })),
+  })).filter(r => r.value > 0);
+  return mergeRefunds({ legs: readRefunds(mf), mf, shopify }).filter(r => r.shopifyOnly)
+    .map(r => ({ value: r.value, date: r.date, items: r.items }));
+}
+
 /** Pure: check the request against the order. Returns { errors, lines, total }. */
-function validateRequest(body, lines, position) {
+function validateRequest(body, lines, position, unrecorded = []) {
   const errors = [];
   const byId = new Map(lines.map(l => [l.id, l]));
   const picked = [];
@@ -87,13 +103,14 @@ function validateRequest(body, lines, position) {
   const total = round2(picked.reduce((s, p) => s + p.amount, 0));
   if (!picked.length) errors.push('at least one piece with an amount');
   if (total > position.left + 0.5) errors.push(`the total ₹${total} is more than the ₹${position.left} paid and not yet refunded`);
+  const existing = unrecorded.find(r => Math.abs(r.value - total) <= 1) || null;
   const mode = String(body.mode || '').trim();
   if (!REFUND_MODES.includes(mode)) errors.push('the refund mode');
   const ref = String(body.reference || '').trim();
-  if (REFUND_MODES.includes(mode) && mode !== 'cash' && !ref) errors.push('the gateway / UTR reference');
-  const date = String(body.date || '').trim() || todayIst();
+  if (REFUND_MODES.includes(mode) && mode !== 'cash' && !ref && !existing) errors.push('the gateway / UTR reference');
+  const date = String(body.date || '').trim() || (existing && existing.date) || todayIst();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) errors.push('the date (YYYY-MM-DD)');
-  return { errors, lines: picked, total, mode, ref: ref.slice(0, 100), date, note: String(body.note || '').trim().slice(0, 250) };
+  return { errors, existing, lines: picked, total, mode, ref: ref.slice(0, 100), date, note: String(body.note || '').trim().slice(0, 250) };
 }
 
 /** Pure: the parent transaction a record-only Shopify refund can hang off, or why there is none. */
@@ -152,6 +169,7 @@ function register(app, ctx) {
         lines: refundableLines(order, mf),
         paid: position.paid, refunded: position.refunded, left: position.left,
         previous: position.legs.map(l => ({ slot: l.slot, value: l.value, mode: l.mode, date: l.date, ref: l.ref })),
+        unrecorded: unrecordedShopifyRefunds(order, mf),
         slotsFull: position.legs.length >= MAX_REFUNDS,
         modes: REFUND_MODES, today: todayIst(),
         shopifyRecord: parent ? { ok: true, gateway: parent.gateway } : { ok: false, why },
@@ -171,7 +189,7 @@ function register(app, ctx) {
       const { order, mf } = await readOrder(id);
       if (order.cancelled_at) return res.status(409).json({ ok: false, error: `${order.name} is cancelled` });
       const position = paidPosition(order, mf);
-      const v = validateRequest(req.body || {}, refundableLines(order, mf), position);
+      const v = validateRequest(req.body || {}, refundableLines(order, mf), position, unrecordedShopifyRefunds(order, mf));
       if (v.errors.length) return res.status(422).json({ ok: false, error: 'cannot save the refund yet — missing', missing: v.errors });
 
       // 1. Our leg + which piece got what. The slot is whichever the patch chose (a third refund folds
@@ -191,7 +209,7 @@ function register(app, ctx) {
       const warnings = [];
       // 3. Shopify's own record: amount only, no line items, no Shopify email.
       let shopifyRefundId = null;
-      try {
+      if (!v.existing) try {
         const { transactions = [] } = await getJson(`orders/${id}/transactions.json`);
         const { parent, why } = recordOnlyParent(transactions);
         if (!parent) warnings.push(`not recorded in Shopify: ${why}`);
@@ -211,7 +229,7 @@ function register(app, ctx) {
 
       // 4. The customer email, with the pieces.
       let emailed = false;
-      if (req.body?.notify !== false) {
+      if (v.existing ? req.body?.notify === true && req.body?.existing === true : req.body?.notify !== false) {
         if (!order.email) warnings.push('the order has no customer email, so no refund email was sent');
         else {
           try {
@@ -241,7 +259,7 @@ function register(app, ctx) {
         }
       }
 
-      return res.json({ ok: true, slot, total: v.total, lines: v.lines, shopifyRefundId, emailed, warning: warnings.join('; ') || undefined });
+      return res.json({ ok: true, slot, total: v.total, lines: v.lines, shopifyRefundId, existing: Boolean(v.existing), emailed, warning: warnings.join('; ') || undefined });
     } catch (e) {
       log.error('partial-refund', `save ${id}: ${e.response?.data ? JSON.stringify(e.response.data) : e.message}`);
       return res.status(e.status || 500).json({ ok: false, error: e.message });
@@ -251,4 +269,4 @@ function register(app, ctx) {
   });
 }
 
-module.exports = { register, refundableLines, paidPosition, validateRequest, recordOnlyParent, readAllocations, REFUND_MODES };
+module.exports = { register, refundableLines, paidPosition, unrecordedShopifyRefunds, validateRequest, recordOnlyParent, readAllocations, REFUND_MODES };

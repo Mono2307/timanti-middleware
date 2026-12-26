@@ -82,6 +82,27 @@ const at = async (name, fn) => { await fn(); n++; console.log('  ok  ' + name); 
     assert.deepStrictEqual(state.ledgerStamps, ['#1090-R1']);
     assert.strictEqual(r.body.warning, undefined);
   });
+  const old = { refunds: [{ created_at: '2026-12-17T10:00:00+05:30', transactions: [{ kind: 'refund', status: 'success', amount: '46350.00' }], refund_line_items: [] }] };
+  await at('a refund Shopify already has: recorded once, dated as Shopify has it, no reference needed, no email unless asked', async () => {
+    reset({}, undefined, old);
+    const o = { lines: [{ lineItemId: '2', amount: '46350' }], mode: 'card', reference: '', date: '' };
+    const r = await save(o);
+    assert.strictEqual(r.code, 200, JSON.stringify(r.body));
+    assert.strictEqual(r.body.existing, true);
+    assert.strictEqual(state.refunds.length, 0, 'never a second Shopify refund');
+    assert.strictEqual(state.emails.length, 0);
+    assert.deepStrictEqual([state.mf.refund_1_value, state.mf.refund_1_date, state.synced], ['46350.00', '2026-12-17', 1]);
+    assert.deepStrictEqual(pr.unrecordedShopifyRefunds(state.order, state.mf), [], 'now recorded, so not offered again');
+    reset({}, undefined, old);
+    await save({ ...o, existing: true, notify: true });
+    assert.deepStrictEqual([state.refunds.length, state.emails.length], [0, 1]);
+  });
+  await at('a different amount on that order is a new refund: reference needed, and Shopify gets it', async () => {
+    reset({}, undefined, old);
+    assert.strictEqual((await save({ lines: [{ lineItemId: '1', amount: '5000' }], reference: '' })).code, 422);
+    assert.strictEqual((await save({ lines: [{ lineItemId: '1', amount: '5000' }] })).code, 200);
+    assert.strictEqual(state.refunds.length, 1);
+  });
   await at('a second refund goes to slot 2 and counts what each piece already had back', async () => {
     reset({ refund_1_value: '7500', refund_1_mode: 'upi', refund_1_items: JSON.stringify([{ line_item_id: '2', amount: 58000 }]) });
     const over = await save({ lines: [{ lineItemId: '2', amount: '2500' }] });

@@ -122,7 +122,7 @@ Recon on the order it belongs to, and is compared with the refund recorded in Sh
 
 Refunds on finished orders are read from three places, each counted once: the **Partial refund** action (says
 which piece), the refund fields, and Shopify's own Refund button. One made only with Shopify's button shows as
-"Only in Shopify: no method or reference recorded", because it has no mode, reference or date of ours.
+"Only in Shopify: record it with Partial refund", because it has no mode, reference or date of ours.
 
 | Report | Columns |
 |---|---|
